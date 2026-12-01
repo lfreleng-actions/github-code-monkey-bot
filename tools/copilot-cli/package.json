@@ -5,6 +5,6 @@
   "license": "Apache-2.0",
   "dependencies": {
     "@github/copilot": "1.0.114",
-    "aislop": "0.22.1"
+    "aislop": "0.23.0"
   }
 }
