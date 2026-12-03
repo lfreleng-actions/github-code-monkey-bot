@@ -953,7 +953,10 @@ into `$RUNNER_TEMP/copilot-cli`, outside anything the session reads.
 The lockfile pins the whole dependency tree by integrity hash, so a
 run never resolves a package from the registry and two runs on one
 commit install the same tree. Its `.npmrc` refuses install scripts,
-and Dependabot bumps the pin after a seven-day cooldown.
+and Dependabot bumps the pin after a seven-day cooldown. An
+`overrides` entry holds `tar`, which `aislop` alone requires, at the
+patched 8.0.2 until an `aislop` release accepts `tar` 8; Dependabot
+cannot raise it past `aislop`'s `^7` range.
 
 ```text
 cd workspace && copilot --prompt="$prompt" --model="$MODEL" \
