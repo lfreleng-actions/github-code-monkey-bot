@@ -4766,17 +4766,18 @@ class AgentEgressContracts(ReusableWorkflowCase):
             },
         )
         self.assert_expression(
-            with_["config"], f"{allow} && env.AGENT_ORG_LIST || env.AGENT_BOT_LIST"
+            with_["config"],
+            f"{allow} && env.AGENT_ORG_ALLOWLIST || env.AGENT_BOT_ALLOWLIST",
         )
         self.assert_expression(
-            with_["supplemental_config"], f"{allow} && env.AGENT_BOT_LIST || ''"
+            with_["supplemental_config"], f"{allow} && env.AGENT_BOT_ALLOWLIST || ''"
         )
         self.assert_expression(with_["supplemental_required"], allow)
         self.assertEqual(with_["allow_list_summary"], "false")
         self.assertIn(with_.get("agent_not_ready", "error"), ("error",))
         env = cast(dict[str, Any], self.jobs["author"]["env"])
-        org = ORG_LIST_COORDINATE.fullmatch(str(env["AGENT_ORG_LIST"]))
-        bot = BOT_LIST_COORDINATE.fullmatch(str(env["AGENT_BOT_LIST"]))
+        org = ORG_LIST_COORDINATE.fullmatch(str(env["AGENT_ORG_ALLOWLIST"]))
+        bot = BOT_LIST_COORDINATE.fullmatch(str(env["AGENT_BOT_ALLOWLIST"]))
         assert org is not None and bot is not None
         self.assertEqual(
             org.group(1), bot.group(1), "the coordinates name one release commit"
@@ -5442,7 +5443,7 @@ def pin_fields(workflow: str, text: str) -> Iterator[tuple[str, yaml.Node]]:
             if action == BLOCK_ACTION and agent:
                 # The loader picks one of the job's literal coordinates.
                 env = yaml_fields(yaml_fields(job).get("env"))
-                for key in ("AGENT_ORG_LIST", "AGENT_BOT_LIST"):
+                for key in ("AGENT_ORG_ALLOWLIST", "AGENT_BOT_ALLOWLIST"):
                     if key in env:
                         yield AGENT_ALLOW_LIST, env[key]
                 continue
