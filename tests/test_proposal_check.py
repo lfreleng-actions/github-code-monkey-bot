@@ -74,6 +74,22 @@ def run_git(cwd: Path, *args: str) -> str:
     return proc.stdout
 
 
+def stores_non_utf8_names(directory: Path) -> bool:
+    """Whether the filesystem under ``directory`` stores a non-UTF-8 name.
+
+    APFS refuses such names with ``EILSEQ``; Linux filesystems mostly
+    take any byte but ``/`` and NUL. Probe rather than test the
+    platform, since the refusal belongs to the filesystem.
+    """
+    probe = directory / os.fsdecode(b"\xfe")
+    try:
+        probe.mkdir()
+    except OSError:
+        return False
+    probe.rmdir()
+    return True
+
+
 def local_prepare_clone(upstream: Path) -> Any:
     """A ``prepare_clone`` double that fetches from a local path, not GitHub."""
 
@@ -1360,6 +1376,8 @@ class SymlinkTargetTest(GitCase):
 
     def test_byte_distinct_links_stay_distinct(self) -> None:
         """Links whose names differ only in invalid UTF-8 each protect."""
+        if not stores_non_utf8_names(self.root):
+            self.skipTest("the filesystem refuses file names that are not valid UTF-8")
         symlinks = {
             os.fsdecode(b"docs/\xfe/AGENTS.md"): "../../a.md",
             os.fsdecode(b"docs/\xff/AGENTS.md"): "../../b.md",
