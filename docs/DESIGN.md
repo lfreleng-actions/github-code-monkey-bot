@@ -1816,6 +1816,7 @@ For each selected issue:
 | `outstanding_only` | boolean | `false` | §20.6: named pull requests take the scan's tests |
 | `continues_run` | string | `''` | §20.6: the dispatching run, which must have published |
 | `inherit_run_parameters` | boolean | `false` | §20.1: take the run parameters from the named pull request's latest round footer; one pull request alone |
+| `antagonistic_rounds` | string | `''` | §20.1: antagonistic reviews to allow the named pull requests: `N` more (1-99), `0` no cap, `default` removes a grant; empty keeps theirs. Needs `pull_requests` |
 | `continue_rounds` | boolean | `false` | §20.6: the caller dispatches `continue_pull_requests`; the outcome comment says who answers a late maintainer comment |
 | `exclude_repos` | string | `''` | Commas and/or spaces; overrides bundled list |
 | `issue_authors` | string | `''` | §6: logins trusted to open and edit issues; empty fails the run |
@@ -1884,6 +1885,13 @@ those, never the inputs, for the model, the tier, the sub-agent and
 skill switches, the session budgets, the review switches and the
 stale status minutes.
 
+`antagonistic_rounds` must be empty, `0`, `default` or a decimal
+from `1` to `99` without a leading zero, and a non-empty value needs
+named `pull_requests`: an issue's revision or a `revise_only` scan
+never grants. The input check refuses anything else before the run
+mints any token, and the selector refuses it again. Empty, the default,
+keeps each pull request's grant (§20.1 "Antagonistic review grants").
+
 ### 9.2 Dispatch caller (`code-monkey-cron.yaml`)
 
 `workflow_dispatch` alone, with the inputs below: the caller has no
@@ -1921,6 +1929,7 @@ truncates a long name, and nothing reads it back.
 | `outstanding_only` | boolean | `false` |
 | `continues_run` | string | `''` |
 | `inherit_run_parameters` | boolean | `false` |
+| `antagonistic_rounds` | string | `''` |
 
 The `model` choice shows display names and the caller maps them to
 the identifiers in §10.3. The caller passes `inputs.dry_run`, so a
@@ -1935,7 +1944,7 @@ variable afresh.
 `max_pull_requests` semantics: `1` raises at most one pull request,
 `20` at most twenty, and `0` lifts the cap as far as the matrix
 limit; anything non-numeric or negative fails the select job. The
-form holds 24 inputs, within GitHub's limit of 25. The
+form holds 25 inputs, GitHub's limit. The
 `repositories`, `categories` and `include_assigned` inputs went with
 the new-issue scan they shaped (§6, §17).
 
@@ -1972,6 +1981,11 @@ workflow's input check refuses it unless the dispatch names one pull
 request alone in `pull-requests` mode (§9.1). An operator may set it
 too, to run a pull request's next round with the parameters its last
 round used.
+
+`antagonistic_rounds` is the operator's grant of more antagonistic
+reviews to the pull requests named (§20.1). The `continue` job does
+not forward it, nor does the review bot's hand-back set it: both
+pass empty, which keeps the pull request's grant.
 
 ### 9.3 Mode and dry-run matrix
 
@@ -2590,8 +2604,12 @@ scripts/stale_statuses.py                statuses pending too long (§13.1)
 scripts/inherited_checks.py              failures the default branch shares (§20.1)
 scripts/round_reads.py                   the issue's rounds and new comments
 scripts/round_caps.py                    the round caps a result reads (§20.1)
+scripts/antagonistic_grant.py            antagonistic review grants (§20.1)
+scripts/grant_reads.py                   the reviews a grant counts
 scripts/round_recount.py                 the ceiling's rounds after a race
 scripts/revision_select.py               revision candidates and entries
+scripts/revision_pull.py                 an entry's pull request and fork
+scripts/selection_skip.py                the skip a revision read raises
 scripts/revision_scan.py                 the owner-wide scan, ranked
 scripts/revision_rounds.py               the rounds a run works, built on demand
 scripts/unreviewed_heads.py              heads with no Copilot review (§20.1)
@@ -2972,9 +2990,11 @@ a fixed text saying why it could not. Beside it the select job writes
 (`{"include": [{key, repository, repo_name, number, base_sha,
 branch, fork_org, fork_repository, task, checkout_sha, rebase_sha,
 head_sha, pull_number, sudo_and_containers, allow_workflow_edits,
-allow_precommit_config_edits}]}`, the last three `false` unless the
-entry's field is a JSON `true`; the author job's runtime context
-states the two grants), `agents.md` (the
+allow_precommit_config_edits, antagonistic_cap}]}`, the three
+switches `false` unless the entry's field is a JSON `true`; the
+author job's runtime context states the two grants;
+`antagonistic_cap` is the entry's grant, an integer from `0` to
+`999`, or `null`, which the request job reads, §20.5), `agents.md` (the
 guidance bytes whose
 SHA-256 the `guidance` block records), `excluded-repos.txt` and
 `unreviewed-heads.json` (the `skipped_issues` entries whose reason
@@ -3741,12 +3761,14 @@ each. No comment resets the count, and a footer counts when the bot
 posted it. At the cap the selector reads the hand-back alone, before
 the packet, so a capped pull request costs one read. Above every
 segment sits a ceiling of sixty rounds (`MAX_TOTAL_ROUNDS`: the first
-publication's ten and ten for each of the review bot's five rounds);
-at or above it the selector skips first, reading no hand-back,
-whatever the segment says or the run's cap, so footer history that
-goes wrong still ends the loop. The segment's cap bounds the rounds
-that count; the ceiling bounds those and the superseded rounds above
-together, which also have their own guard of ten. The entry carries the global
+publication's ten and ten for each of the review bot's five rounds)
+for a pull request without an antagonistic review grant, and a
+scaled one with a grant (below); at or above it the selector skips
+first, reading no hand-back, whatever the segment says or the run's
+cap, so footer history that goes wrong still ends the loop. The
+segment's cap bounds the rounds that count; the ceiling bounds those
+and the superseded rounds above together, which also have their own
+guard of ten. The entry carries the global
 `round`, `segment_round`, `stale_rounds` and `max_rounds`, and the
 publisher reads them through one rule, `revision_reads.round_cap_reached`,
 with `round` plus `stale_rounds` as the rounds the ceiling counts
@@ -3899,6 +3921,60 @@ without the findings that brought it. This workflow also asks for
 that review itself once Copilot's is clean (§20.5); the marker
 above, never the request, makes a hand-back.
 
+**Antagonistic review grants.** The review bot allows a pull request
+three antagonistic reviews by default. A dispatch naming pull
+requests with `antagonistic_rounds` (§9.1) grants them more: `N`
+more (1 to 99) than each has had, `0` for no cap, `default` to remove
+a grant, empty to keep the one it has. With a value given, the
+selector counts the pull request's antagonistic reviews (reviews a
+listed App submitted, on any head, neither `PENDING` nor
+`DISMISSED`, from every page, failing closed as every revision read
+does) and resolves the grant to the **total** the review bot may
+post: that count plus `N`, or `0` for no cap; a total above 999
+skips the pull request. Recording a total, not "N more", keeps "two
+more" from growing on every later round. Empty takes the grant the
+latest footer's token records (below), whose read and checks follow
+inherited run parameters, yet the grant needs no
+`inherit_run_parameters`: every revision read takes it. The entry
+carries `antagonistic_cap` (`null`, `0` or the total) and
+`antagonistic_posted` (the count read, or `null` without a grant or
+a removal);
+the selection summary, the round's issue comment and its run report row
+name the grant ("Antagonistic reviews allowed: 5 in all (3 so far)"
+or "Antagonistic reviews allowed: no cap"), and every outcome's
+footer records it, a failed round's included, so it stays until a
+dispatch says `default` or sets another. A footer that records no
+valid token loses the grant, back to the default three.
+
+A footer alone records a removal or a replacement, and the selector
+has no token that writes. So a `default` dispatch, or one resolving
+to another grant, over a footer that records a grant adds
+`antagonistic_revoked`, that old grant, and counts the reviews
+posted; the selector and the publisher's checks hold that one round
+to the higher of the new ceiling and the one the old grant allowed
+(`antagonistic_grant.selection_ceiling`). Otherwise a pull request
+past the new ceiling would skip the dispatch at the lower ceiling a
+removal or a smaller total brings, and a later round with empty
+input would read the old grant back. The round's result and footer
+carry the new grant alone (none after `default`), so its comment,
+the nomination and every later selection read the new ceiling, and
+the loop stops there when already past it; no round count is
+reset. The segment cap and the stale guard still skip such a round,
+and their reason then says the old grant stays recorded until a
+round runs and that the `no-agent` label stops the pull request.
+
+A grant scales the ceiling, or a no-cap grant would still end after
+five antagonistic rounds: a total `T` gives `max(60, 10 * (T + 1))`;
+no cap gives `max(60, 10 * (P + 2))`, `P` being the antagonistic
+reviews posted when the selector chose the round, so each review the
+review bot posts opens room for one more segment and footer history
+that goes wrong is still bounded by reviews that exist; no grant
+gives sixty. Every reader of the ceiling, the selector, the
+publisher's checks, the cap notice, the report's cap note and the
+nomination, asks `antagonistic_grant.ceiling`, and the capped-round
+sentences name the ceiling in effect. The segment cap, the stale
+guard and every other stop stay as they were.
+
 **Inherited run parameters.** A run that named one pull request with
 `inherit_run_parameters` (§9.1) runs its round with the parameters
 the pull request's last round used, not the form's. Every round's
@@ -3906,7 +3982,12 @@ outcome footer records them as its last token, after `stale=1`:
 `params=v1:` and then `model`, `tier`, `runtime`, `rounds`, `stale`,
 `subagents`, `skills`, `dotgithub`, `review` and `antagonistic`,
 each `name:value`, joined by `,`, the switches as `1` or `0` and
-`tier` left out without Fusion (`scripts/run_parameters.py`). The
+`tier` left out without Fusion (`scripts/run_parameters.py`), and
+last the optional `acap:<total|0>`, the pull request's antagonistic
+review grant, written when it has one. A token without `acap`,
+as every token before it, reads as before; a malformed `acap` fails
+the token's check. `acap` is no run parameter: it never joins the
+inherited set and no run inherits a value from it. The
 token never holds `=`: the footer's own fields are `name=value`, and
 a reader looser than `round_reads.FOOTER`, such as the review bot's
 hand-back check for `antagonistic=`, would read a field spelt
@@ -4233,8 +4314,9 @@ per antagonistic review round,
 that a human must take over until the next antagonistic review
 hands the pull request back, and promises no further round
 otherwise, since the selector skips the pull request until then, a
-handoff's "once a maintainer comments" included; at the sixty-round
-ceiling it says a human must take over, with no exception. The run
+handoff's "once a maintainer comments" included; at the ceiling,
+sixty or a grant's (§20.1), it names that ceiling and says a human
+must take over, with no exception. The run
 report's capped details and the pull request's disclosure of how
 the workflow answers findings say the same.
 
@@ -4271,7 +4353,7 @@ probe did not find a conflict, the head has no known failing check
 and its checks are `passing`, `infrastructure`, `running` or `none`
 (never `unknown`; the mode does not wait for CI, and a re-run of a
 job the egress agent failed is no reason to withhold it), and the
-round is below the sixty-round ceiling. The rule
+round is below the ceiling (sixty, or a grant's, §20.1). The rule
 nominates a clean head at a segment's cap: the next hand-back opens
 a new segment. A maintainer comment the round never read
 (`late_comments`, §20.6) always withholds the nomination, since a
@@ -4291,10 +4373,21 @@ head in `antagonistic_heads`. The `antagonistic` job,
 skipped in a dry run, outside `pull-requests` mode, with the switch
 off, `antagonistic_repository` empty or no nominee, re-validates each
 nominee against the run's `org`, refuses the whole list on one bad
-entry or one nominee without a published head, and runs
-`gh workflow run code-review-antagonistic.yaml
+entry or one nominee without a published head, takes each nominee's
+antagonistic review grant from the select job's `antagonistic_grants`
+output (a JSON object mapping each revision entry's lower-case
+`owner/repo#pull_number` to its `antagonistic_cap`, entries without a
+grant left out; none for a pull request this run opened), small
+enough for one environment string where the whole `matrix` of 256
+entries is not, refuses the whole list when that output is not an
+object of integers from `0` to `999`, and runs `gh workflow run code-review-antagonistic.yaml
 -f dry_run=false -f pull_requests=<nominee>` once per pull request
-with the token of §10.5. The step tries a dispatch GitHub refused
+with the token of §10.5, adding `-f max_rounds=<grant>` for a
+nominee with a grant (`0` for no cap, otherwise the total), so the
+request for a pull request without one does not change. Until the review
+bot accepts `max_rounds` (`lfreleng-actions/github-code-review-bot`
+issue 146) GitHub refuses a request carrying it, which ends
+`failed`. The step tries a dispatch GitHub refused
 again: it makes up to four passes, the first over every nominee and each later
 one, after a wait, over those that have not gone. The waits before
 the second, third and fourth pass are 15, 60 and 240 seconds, one
@@ -4366,7 +4459,11 @@ forged nomination at most spends one skipped selection. The notice,
 the one write a nominee leads to, goes on the pull request the
 selection names or, for one opened this run, on the selected issue's
 branch, so a forged entry cannot direct it to another bot pull
-request in a selected repository. The request
+request in a selected repository. The `max_rounds` a request
+carries lifts the review bot's own cap, so it comes from the
+selection alone, never a result: a forged result can name a pull
+request this run selected, which then gets the grant the selector
+resolved for it, but cannot grant one. The request
 never counts as a hand-back; the review bot's marker does
 (§20.1).
 
@@ -4405,7 +4502,7 @@ continuation's select job checks the comment itself; see
 an operator's next `revise_only` dispatch picks up (§11), a result whose antagonistic
 review the run requested, since the review bot's hand-back dispatches that round
 and a continuation would race it, or a round at a cap
-(`round_caps.at_cap`: the segment's cap or the sixty-round ceiling,
+(`round_caps.at_cap`: the segment's cap or the ceiling, §20.1,
 and the segment's cap of a clean round that a late comment would
 otherwise continue).
 The report emits the continuing pull requests as `owner/repo#N`,
@@ -4544,13 +4641,23 @@ releases it (§6 "Overlapping runs") and the continuation is never
 held by the run that dispatched it.
 
 **Termination.** No timer bounds the loop; counts do. Ten rounds per
-segment and sixty in all (§20.1), three antagonistic rounds on the
-review bot's side, a `handoff` pausing until a maintainer comments,
+segment and sixty in all, or the ceiling a grant scales (§20.1),
+three antagonistic rounds on the review bot's side by default and
+more on a grant (`antagonistic_rounds`), a `handoff` pausing until a
+maintainer comments,
 and the rule continuing published rounds alone, checked against the
 publisher's own footer, so a run that fails never dispatches itself,
 whatever its results read, and an outage cannot loop. Setting
 `CODE_MONKEY_CONTINUE` to `false` stops the loop without a commit;
 disabling the workflow stops everything.
+
+A grant of `0` lifts the review bot's count, so a no-cap loop runs
+until an antagonistic review of the head is clean (nothing handed
+back); Code Monkey hands off, disputing every finding, which pauses
+until a maintainer comments; a maintainer intervenes, with the
+`no-agent` label or a dispatch naming the pull request with
+`antagonistic_rounds=default`; or the scaled ceiling or the
+stale-round guard stops it.
 
 **Trust.** Results are not yet authenticated (§18.4), so a forged
 result could name another bot pull request in the organisation. The

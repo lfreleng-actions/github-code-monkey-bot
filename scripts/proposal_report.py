@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 from typing import Any, cast
 
+import antagonistic_grant as grants
 import antagonistic_request as antagonistic
 import continuation
 import hook_runs
@@ -75,7 +76,8 @@ def report_row(item: dict[str, Any]) -> str:
     round_number = item.get("round")
     if type(round_number) is int and round_number > 0:
         label += f" (round {round_number})"
-    issue = cell(label)
+    allowed = grants.allowed_text(item)
+    issue = cell(f"{label}; {allowed}" if allowed else label)
     copilot = review_cell(item)
     models = ", ".join(usage.shown_models(item.get("models_used"))) or "—"
     return (
@@ -128,9 +130,9 @@ def cap_detail(item: dict[str, Any]) -> str:
     """The report's word for a capped round, as the issue comment's notice has it."""
     if not caps.capped(item):
         return ""
-    if caps.spent_of(item) >= revisions.MAX_TOTAL_ROUNDS:
+    if caps.spent_of(item) >= caps.ceiling_of(item):
         return (
-            f"; round cap of {revisions.MAX_TOTAL_ROUNDS} reached in all,"
+            f"; round cap of {caps.ceiling_of(item)} reached in all,"
             " a human must take over"
         )
     if caps.guard_reached(item):

@@ -2430,6 +2430,7 @@ class SelectAndReportContracts(ReusableWorkflowCase):
                 "guidance_sha256",
                 "count",
                 "matrix",
+                "antagonistic_grants",
                 "run_agent",
                 "unreviewed_sha256",
                 "author_timeout",
@@ -3161,7 +3162,7 @@ class ReviseOnlyCallerContracts(WorkflowCase):
         )
         self.assertEqual(inputs["revise_only"]["type"], "boolean")
         self.assertIs(inputs["revise_only"]["default"], False)
-        self.assertEqual(len(inputs), 24)
+        self.assertEqual(len(inputs), 25)
 
     def test_revise_only_runs_share_the_scan_group(self) -> None:
         """Two live revise-only runs queue one behind the other."""
@@ -3189,6 +3190,16 @@ class Dispatch(NamedTuple):
 def published_head(pull: str) -> str:
     """A distinct published head for a nominee, as the report names it."""
     return f"{sum(map(ord, pull)):040x}"
+
+
+def selection_entry(pull: str, cap: object) -> dict[str, object]:
+    """The select job's matrix entry revising ``owner/repo#N`` with ``cap``."""
+    repository, _, number = pull.partition("#")
+    return {
+        "repository": repository,
+        "pull_number": int(number),
+        "antagonistic_cap": cap,
+    }
 
 
 def step_outputs(text: str) -> dict[str, str]:
@@ -3291,6 +3302,8 @@ class AntagonisticRequestContracts(ReusableWorkflowCase):
         lost: str = "",
         lost_answer: str = "connection reset by peer",
         heads: object = None,
+        caps: object = None,
+        grants: object = None,
     ) -> Dispatch:
         """Run the dispatch step with a fake gh and sleep; return what it did.
 
@@ -3299,8 +3312,20 @@ class AntagonisticRequestContracts(ReusableWorkflowCase):
         ``lost_answer``, as a dispatch GitHub may have accepted does when
         its response is lost. The fake sleep records each wait instead
         of taking it. ``heads`` defaults to a published head for each
-        nominee, as the report outputs them.
+        nominee, as the report outputs them. ``caps`` maps a pull
+        request to the grant its revision entry in the select job's
+        matrix carries, or ``grants`` is the select job's
+        ``antagonistic_grants`` output itself.
         """
+        if grants is None:
+            grants = self.select_grants(
+                {
+                    "include": [
+                        selection_entry(pull, cap)
+                        for pull, cap in cast(dict[str, object], caps or {}).items()
+                    ]
+                }
+            )
         if heads is None:
             named = cast(list[object], nominees if isinstance(nominees, list) else [])
             heads = {
@@ -3346,6 +3371,7 @@ class AntagonisticRequestContracts(ReusableWorkflowCase):
                 if isinstance(nominees, str)
                 else json.dumps(nominees),
                 "HEADS": heads if isinstance(heads, str) else json.dumps(heads),
+                "GRANTS": grants if isinstance(grants, str) else json.dumps(grants),
                 "RETRY_DELAYS": delays,
                 "GITHUB_OUTPUT": str(output),
                 "GITHUB_STEP_SUMMARY": str(summary),
@@ -3381,6 +3407,130 @@ class AntagonisticRequestContracts(ReusableWorkflowCase):
         )
         self.assertIn('requested=["lfreleng-actions/a#1"]', run.output)
         self.assertIn("requested: lfreleng-actions/a#1", run.summary)
+
+    @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "needs jq")
+    def test_a_grant_rides_the_request_as_max_rounds(self) -> None:
+        """A nominee with a grant adds max_rounds; one without is as before."""
+        run = self.dispatch(
+            ["lfreleng-actions/a#1", "lfreleng-actions/b#2", "lfreleng-actions/c#3"],
+            caps={"lfreleng-actions/a#1": 5, "lfreleng-actions/b#2": 0},
+        )
+        self.assertEqual(run.status, 0, run.stdout)
+        prefix = (
+            f"workflow run {ANTAGONISTIC_WORKFLOW} --repo"
+            " lfreleng-actions/github-code-review-bot -f dry_run=false"
+        )
+        self.assertEqual(
+            run.calls,
+            [
+                f"{prefix} -f pull_requests=lfreleng-actions/a#1 -f max_rounds=5",
+                f"{prefix} -f pull_requests=lfreleng-actions/b#2 -f max_rounds=0",
+                f"{prefix} -f pull_requests=lfreleng-actions/c#3",
+            ],
+        )
+
+    def select_grants(self, matrix: object) -> str:
+        """The select job's ``antagonistic_grants`` output for ``matrix``."""
+        step = self.step("select", "chosen")
+        with tempfile.TemporaryDirectory() as holder:
+            work = Path(holder)
+            (work / "artefacts").mkdir()
+            (work / "artefacts" / "matrix.json").write_text(
+                json.dumps(matrix), encoding="utf-8"
+            )
+            output = work / "output"
+            output.touch()
+            subprocess.run(
+                ["bash", "-c", str(step["run"])],
+                env={
+                    "PATH": os.environ["PATH"],
+                    "MODE": "pull-requests",
+                    "GITHUB_OUTPUT": str(output),
+                },
+                cwd=work,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            return step_outputs(output.read_text(encoding="utf-8"))[
+                "antagonistic_grants"
+            ]
+
+    @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "needs jq")
+    def test_a_grant_comes_from_the_selection_alone(self) -> None:
+        """A grant on another entry, or an issue's, reaches no nominee."""
+        matrix = {
+            "include": [
+                selection_entry("lfreleng-actions/A#1", 5),
+                selection_entry("lfreleng-actions/z#9", 0),
+                {**selection_entry("lfreleng-actions/b#0", 0), "pull_number": 0},
+                {"repository": "lfreleng-actions/b", "number": 4, "key": "k"},
+                selection_entry("lfreleng-actions/b#3", 7),
+                selection_entry("lfreleng-actions/c#5", None),
+            ]
+        }
+        grants = self.select_grants(matrix)
+        self.assertEqual(
+            json.loads(grants),
+            {
+                "lfreleng-actions/a#1": 5,
+                "lfreleng-actions/z#9": 0,
+                "lfreleng-actions/b#3": 7,
+            },
+        )
+        run = self.dispatch(
+            ["Lfreleng-actions/A#1", "lfreleng-actions/b#2"], grants=grants
+        )
+        self.assertEqual(run.status, 0, run.stdout)
+        self.assertEqual(
+            [call.split("pull_requests=")[1] for call in run.calls],
+            ["Lfreleng-actions/A#1 -f max_rounds=5", "lfreleng-actions/b#2"],
+        )
+
+    @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "needs jq")
+    def test_a_full_selection_keeps_the_grants_small(self) -> None:
+        """256 revision entries yield a map far below one 128 KiB env string."""
+        matrix = {
+            "include": [
+                {
+                    **selection_entry(
+                        f"lfreleng-actions/repository-{n:03}#{n + 1}", 999
+                    ),
+                    "key": "k" * 64,
+                    "base_sha": "a" * 40,
+                    "head_sha": "b" * 40,
+                    "branch": "code-monkey/issue-123456",
+                }
+                for n in range(256)
+            ]
+        }
+        self.assertLess(len(self.select_grants(matrix)), 16 * 1024)
+        env = self.step("antagonistic", "dispatch")["env"]
+        self.assert_expression(
+            env["GRANTS"], "needs.select.outputs.antagonistic_grants"
+        )
+        self.assertNotIn(
+            "needs.select.outputs.matrix", dumped(self.jobs["antagonistic"])
+        )
+
+    @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "needs jq")
+    def test_a_malformed_selected_grant_refuses_every_request(self) -> None:
+        """A grant of another shape, or no grant map, dispatches nothing."""
+        for grants in (
+            "",
+            "[]",
+            "not json",
+            {"lfreleng-actions/a#1": "5"},
+            {"lfreleng-actions/a#1": 1000},
+            {"lfreleng-actions/a#1": -1},
+            {"lfreleng-actions/a#1": 1.5},
+            {"lfreleng-actions/z#9": None},
+        ):
+            with self.subTest(grants=grants):
+                run = self.dispatch(["lfreleng-actions/a#1"], grants=grants)
+                self.assertEqual(run.status, 1)
+                self.assertEqual(run.calls, [])
+                self.assertIn("::error::The selected grants", run.stdout)
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "needs jq")
     def test_empty_token_warns_and_dispatches_nothing(self) -> None:
@@ -4451,6 +4601,7 @@ class InterfaceContracts(ReusableWorkflowCase):
                 "outstanding_only",
                 "continues_run",
                 "inherit_run_parameters",
+                "antagonistic_rounds",
                 "continue_rounds",
                 "max_runtime_minutes",
                 "max_rounds",
@@ -6565,7 +6716,7 @@ class InheritedContinueContracts(WorkflowCase):
     WORKFLOW = CRON
 
     def test_form_offers_the_input_and_forwards_it(self) -> None:
-        """A boolean, off by default, the form's 24th input."""
+        """A boolean, off by default, the form's 24th input of 25."""
         inputs = cast(
             dict[str, dict[str, Any]], self.triggers["workflow_dispatch"]["inputs"]
         )

@@ -316,7 +316,9 @@ class CeilingConsumersTest(unittest.TestCase):
             review={**published()["review"], "verdict": "findings"},
         )
         self.assertTrue(comments.capped(findings))
-        self.assertIn("round cap of 60 over every", comments.cap_notice(findings))
+        self.assertIn(
+            "round cap of 60 over every", comments.grant_and_cap_notice(findings)
+        )
         self.assertIn("round cap of 60 reached in all", reporting.cap_detail(findings))
         below = {**findings, "stale_rounds": 4}
         self.assertFalse(comments.capped(below))
@@ -506,7 +508,9 @@ class StaleGuardTest(unittest.TestCase):
             review={**published()["review"], "verdict": "findings"},
         )
         self.assertTrue(comments.capped(findings))
-        self.assertIn("10 superseded rounds have run", comments.cap_notice(findings))
+        self.assertIn(
+            "10 superseded rounds have run", comments.grant_and_cap_notice(findings)
+        )
         self.assertIn("10 superseded rounds reached", reporting.cap_detail(findings))
         below = {**findings, "stale_rounds": 9}
         self.assertFalse(comments.capped(below))

@@ -19,39 +19,24 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+import antagonistic_grant as grants
 import bot_github as github
 import check_reads
-import explicit_issues
-import fork_orgs as forks
 import inherited_checks
 import issue_authors as authors
 import issue_reads as reads
-import merge_state
-import repository_reads as repositories
+import revision_pull
 import revision_reads as revisions
 import round_reads as rounds_of
 import thread_reads
 import unreviewed_heads
-from fork_orgs import ForkOrgError
-from issue_reads import SelectionError
+from selection_skip import Skip
 from stale_statuses import OFF
 from stale_statuses import Rule as StaleRule
 
 TASK = "revise"
 # The skip for a head whose only failures need a re-run, not a round.
 INFRASTRUCTURE_ONLY = "infrastructure-only check failures; needs a re-run"
-
-
-class Skip(Exception):
-    """The pull request cannot be revised; the message says why.
-
-    ``counter`` is the skip counter the recording site increments.
-    """
-
-    def __init__(self, reason: str, counter: str = "revision") -> None:
-        """Carry the reason as the message, and the counter beside it."""
-        super().__init__(reason)
-        self.counter = counter
 
 
 @dataclass(frozen=True)
@@ -219,6 +204,7 @@ def build_entry(
     require_outstanding: bool = False,
     continues: str = "",
     prefetched: Prefetch | None = None,
+    grant: str = "",
 ) -> dict[str, Any]:
     """The selection entry for one bot pull request, or raise ``Skip``.
 
@@ -235,48 +221,28 @@ def build_entry(
     forged result whose round posted no outcome would otherwise start
     rounds that advance no cap.
     ``prefetched`` carries the pull request and issue a scan read to
-    rank it.
+    rank it. ``grant`` is a named pull request's ``antagonistic_rounds``.
     """
-    org, bot, fork_orgs = inputs.org, inputs.bot, inputs.fork_orgs
-    meta = repositories.repository_meta(org, repo_name)
-    obstacle = explicit_issues.repository_obstacle(meta)
-    if obstacle is not None or meta is None:
-        raise Skip(f"repository is {obstacle}")
-    repository = f"{org}/{meta['name']}"
-    try:
-        fork_org = forks.resolve(fork_orgs, org)
-    except ForkOrgError as exc:
-        raise SelectionError(str(exc)) from exc
-    fork_repository = f"{fork_org}/{meta['name']}"
-    pull = (
-        prefetched.pull
-        if prefetched is not None
-        else revisions.bot_pull_request(
-            repository, pull_number, str(bot["login"]), fork_repository
-        )
-    )
-    if pull is None:
-        raise Skip("not an open pull request the bot opened from its fork")
-    if pull.get("mergeable") is None:
-        # GitHub computes it lazily; read again so a conflict counts.
-        settled = merge_state.settle(repository, pull_number, str(pull["head_sha"]))
-        pull = {**pull}
-        pull["mergeable"] = settled.mergeable
-    issue = int(pull["issue"])
+    target = revision_pull.open_pull(inputs, repo_name, pull_number, prefetched)
+    meta, repository, pull = target.meta, target.repository, target.pull
+    issue, login = int(pull["issue"]), str(inputs.bot["login"])
     history = rounds_of.round_history(
-        repository, issue, str(bot["login"]), str(pull["created_at"]), pull_number
+        repository, issue, login, str(pull["created_at"]), pull_number
     )
     highest, rounds, since = history.highest, history.summaries, history.since
     if continues and continues not in history.published:
         raise Skip("the run that dispatched this continuation published no round here")
+    granted = target.grant_fields(grant, history.last_params, inputs.reviewers)
     # Skips a capped pull request before the packet's reads.
-    next_segment_round(repository, pull, history, inputs, None)
+    next_segment_round(repository, pull, history, inputs, None, granted)
     branch = str(meta["default_branch"])
     rebase_sha = reads.branch_head(repository, branch)
     findings = read_findings(repository, pull, history, inputs, rebase_sha)
     # The hand-back may have changed since the cap read it; decide on
     # the one the packet carries.
-    segment_round = next_segment_round(repository, pull, history, inputs, findings)
+    segment_round = next_segment_round(
+        repository, pull, history, inputs, findings, granted
+    )
     reasons = (
         ["named by the operator"]
         if explicit and not require_outstanding
@@ -298,23 +264,12 @@ def build_entry(
         "number": issue,
         "default_branch": meta["default_branch"],
         **details,
-        "base_sha": revisions.merge_base(
-            repository, str(pull["base_ref"]), fork_org, str(pull["branch"])
-        ),
-        "rebase_sha": rebase_sha,
-        "checkout_sha": rebase_sha,
-        "branch": pull["branch"],
-        "fork_org": fork_org,
-        "fork_repository": fork_repository,
-        "resume": False,
-        "pull_request": {
-            key: pull[key]
-            for key in ("number", "url", "title", "head_sha", "mergeable", "created_at")
-        },
+        **target.entry_fields(rebase_sha),
         "round": highest + 1,
         "segment_round": segment_round,
         "stale_rounds": history.stale,
         "max_rounds": inputs.max_rounds,
+        **granted,
         "round_reasons": reasons,
         "rounds": rounds,
         "threads": findings.threads.threads,
@@ -332,22 +287,50 @@ def next_segment_round(
     history: rounds_of.RoundHistory,
     inputs: Inputs,
     findings: Findings | None,
+    granted: dict[str, Any] | None = None,
+) -> int:
+    """``segment_round_or_skip``, saying when a skip leaves an old grant.
+
+    A dispatch removing or replacing a grant that the segment cap or
+    the stale guard skips writes no footer, so the old grant stays
+    recorded; the reason says so, and how to stop the pull request.
+    """
+    try:
+        return segment_round_or_skip(
+            repository, pull, history, inputs, findings, granted
+        )
+    except Skip as exc:
+        if grants.revoked_of(granted or {}) is None:
+            raise
+        raise Skip(f"{exc}; {grants.UNRECORDED}", exc.counter) from exc
+
+
+def segment_round_or_skip(
+    repository: str,
+    pull: dict[str, Any],
+    history: rounds_of.RoundHistory,
+    inputs: Inputs,
+    findings: Findings | None,
+    granted: dict[str, Any] | None = None,
 ) -> int:
     """The coming round's place in its antagonistic segment, or ``Skip`` at the cap.
 
     The cap is the run's ``max_rounds`` per segment. An unanswered
     hand-back of the head that no round has carried yet starts a new
-    segment whatever the last one counted; only the sixty-round ceiling,
-    superseded rounds included, and their guard of ten still stop it,
+    segment whatever the last one counted; only the ``granted`` ceiling
+    (sixty by default, or the one a grant removed or replaced allowed),
+    superseded rounds included, and their guard of ten stop it,
     and there nothing is read. Without ``findings`` the hand-back is
     read only at the cap, so a capped pull request costs that read alone.
     """
     highest, segment, cap = history.highest, history.segment, inputs.max_rounds
-    if (spent := highest + history.stale) >= revisions.MAX_TOTAL_ROUNDS:
-        raise Skip(str(revisions.cap_reason(spent, segment, cap)))
+    limit = grants.selection_ceiling(granted or {})
+    if (spent := highest + history.stale) >= limit:
+        raise Skip(str(revisions.cap_reason(spent, segment, cap, limit)))
     if history.stale >= revisions.MAX_STALE_ROUNDS:
         raise Skip("too many superseded rounds; a human must look")
-    if findings is None and not revisions.round_cap_reached(highest, segment, cap):
+    reached = revisions.round_cap_reached(highest, segment, cap, limit)
+    if findings is None and not reached:
         return segment + 1
     handback = (
         findings.handback
@@ -360,7 +343,7 @@ def next_segment_round(
         revisions.unanswered(handback, history.since) is not None
         and review_id_of(handback) not in history.anchored
     )
-    reason = revisions.cap_reason(highest, 0 if fresh else segment, cap)
+    reason = revisions.cap_reason(highest, 0 if fresh else segment, cap, limit)
     if reason is not None:
         raise Skip(reason)
     return 1 if fresh else segment + 1

@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 from typing import Any, cast
 
+import antagonistic_grant as grants
 import named_holds
 import unreviewed_heads
 
@@ -127,6 +128,9 @@ def summary_markdown(selection: dict[str, Any]) -> str:
         if task == "revise":
             pull = cast("dict[str, Any]", issue["pull_request"])
             task = f"revise #{pull['number']} (round {issue['round']})"
+            allowed = grants.allowed_text(issue)
+            if allowed:
+                task += f"; {allowed}"
         lines.append(
             f"| [{issue['repo_name']}#{issue['number']}]({issue['url']}) | {task} "
             f"| {issue['priority'] or '—'} | {issue['type']} | {title} |"
@@ -170,6 +174,9 @@ def write_outputs(directory: Path, selection: dict[str, Any], guidance: bytes) -
             "allow_precommit_config_edits": (
                 issue.get("allow_precommit_config_edits") is True
             ),
+            # The request job reads a nominee's grant here, never from
+            # a result the author job could forge (DESIGN.md 20.5).
+            grants.CAP_FIELD: grants.grant_of(issue),
         }
         for issue in cast("list[dict[str, Any]]", selection["issues"])
     ]

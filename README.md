@@ -77,7 +77,8 @@ reusable workflow refuses a run that names none of them before it
 selects anything or mints a token. The form also sets a model, a
 mode (`select`, `branches`, `pull-requests`), issue, runtime and
 round caps (`max_rounds` lifts the ten-round limit per antagonistic
-review round for one run; sixty rounds in all stays the ceiling) and
+review round for one run; sixty rounds in all stays the ceiling
+unless `antagonistic_rounds` grants more reviews) and
 `stale_status_minutes` (default 8: past it, a pending pre-commit.ci
 status is stale, not waited for and not failing, and named in the
 comment; `30` lifts it during a pre-commit.ci incident and `0` waits
@@ -121,6 +122,20 @@ the model, Fusion tier, budgets and switches its last round recorded in
 its outcome footer, in place of the form's. The review bot's hand-back
 sets it, so the round that answers an antagonistic review keeps the
 parameters of the round it reviewed.
+
+`antagonistic_rounds` lets the named pull requests have more than the
+review bot's default of three antagonistic reviews. `N` (1 to 99)
+allows `N` more than each has had when its round runs, `0` lifts the
+cap, `default` removes a grant and empty, the form's default, keeps
+whatever grant a pull request already has. It needs `pull_requests`.
+The round's outcome footer records the grant, every later round
+keeps it, each review request passes it to the review bot, and the
+issue comment and the run report name it. For example, `pull_requests:
+owner/repo#12` with `antagonistic_rounds: 2` gives a pull request
+that has had three antagonistic reviews two more, five in all; with
+`antagonistic_rounds: 0` the loop runs until a review is clean, the
+bot hands off, a maintainer adds `no-agent` or dispatches
+`antagonistic_rounds: default`, or the scaled round ceiling stops it.
 
 ## Reusable workflow
 

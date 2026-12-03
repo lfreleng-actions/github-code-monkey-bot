@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import antagonistic_grant as grants
 import revision_reads as revisions
 from review_outcome import checks_failed, review_verdict
 
@@ -42,6 +43,11 @@ def segment_of(result: dict[str, Any]) -> int:
 AT_CAP = "the round is at the cap where a human takes over"
 
 
+def ceiling_of(result: dict[str, Any]) -> int:
+    """The rounds in all the result's pull request may have (``revisions.ceiling``)."""
+    return grants.ceiling_of(result)
+
+
 def spent_of(result: dict[str, Any]) -> int:
     """The rounds the ceiling counts after this one, recounted at its comment."""
     counted = revisions.rounds_spent(round_of(result), result.get("stale_rounds"))
@@ -53,7 +59,8 @@ def capped(result: dict[str, Any]) -> bool:
     """Whether the round leaves the pull request at the cap with work undone.
 
     The selector skips a pull request at the cap, the run's rounds in
-    an antagonistic segment (ten by default) or sixty in all, until
+    an antagonistic segment (ten by default) or ``ceiling_of`` in all
+    (sixty without an antagonistic review grant), until
     the next hand-back starts a segment, so every outcome at the cap
     but a clean proposal that can merge with no known failing check
     needs a human; that one is finished. Ten superseded rounds stop
@@ -61,9 +68,9 @@ def capped(result: dict[str, Any]) -> bool:
     toward no segment's cap, only the ceiling and that guard.
     """
     if superseded(result):
-        return spent_of(result) >= revisions.MAX_TOTAL_ROUNDS or guard_reached(result)
+        return spent_of(result) >= ceiling_of(result) or guard_reached(result)
     if not guard_reached(result) and not revisions.round_cap_reached(
-        spent_of(result), segment_of(result), cap_of(result)
+        spent_of(result), segment_of(result), cap_of(result), ceiling_of(result)
     ):
         return False
     return (
@@ -98,17 +105,24 @@ def guard_reached(result: dict[str, Any]) -> bool:
 def at_cap(result: dict[str, Any]) -> bool:
     """Whether the selector offers the pull request no round after this one."""
     return (
-        spent_of(result) >= revisions.MAX_TOTAL_ROUNDS
+        spent_of(result) >= ceiling_of(result)
         or guard_reached(result)
         or capped(result)
     )
 
 
+def grant_and_cap_notice(result: dict[str, Any]) -> str:
+    """The comment's closing sentences: the round's grant, then ``cap_notice``."""
+    allowed = grants.allowed_text(result)
+    notice = f" {allowed}." if allowed else ""
+    return notice + cap_notice(result) if capped(result) else notice
+
+
 def cap_notice(result: dict[str, Any]) -> str:
     """The notice for a capped round: the segment's cap, the ceiling's or the guard's."""
-    if spent_of(result) >= revisions.MAX_TOTAL_ROUNDS:
+    if spent_of(result) >= ceiling_of(result):
         return (
-            f" This was the round cap of {revisions.MAX_TOTAL_ROUNDS} over every"
+            f" This was the round cap of {ceiling_of(result)} over every"
             " antagonistic review round: the workflow selects this pull request"
             " no further, and a human must take over."
         )
