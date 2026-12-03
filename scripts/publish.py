@@ -44,6 +44,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NoReturn, cast
 
+import antagonistic_grant as grants
 import bot_github as github
 import issue_recheck as recheck
 import proposal_check as checks
@@ -106,6 +107,10 @@ def base_result(args: argparse.Namespace, check: dict[str, Any]) -> dict[str, An
         "pull_number": check.get("pull_number") or None,
         "round_summary": check.get("round_summary") or None,
         **{k: check.get(k) or 0 for k in ("round", "max_rounds")},
+        # Every outcome's footer records the grant, so a failed round
+        # keeps it for the next (DESIGN.md 20.1).
+        grants.CAP_FIELD: grants.grant_of(check),
+        grants.POSTED_FIELD: grants.posted_of(check),
         "failing_checks": list(cast("list[Any]", check.get("failing_checks") or [])),
         "inherited_checks": list(
             cast("list[Any]", check.get("inherited_checks") or [])

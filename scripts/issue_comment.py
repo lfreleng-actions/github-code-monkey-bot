@@ -10,6 +10,7 @@ import json
 from collections.abc import Callable
 from typing import Any, cast
 
+import antagonistic_grant as grants
 import bot_github as github
 import inherited_checks
 import issue_reads as reads
@@ -18,7 +19,6 @@ import late_notice
 import proposal_model as model
 import proposal_policy as policy
 import round_recount
-import run_parameters
 import workflow_grant
 import write_recovery as recovery
 from proposal_policy import PublishError
@@ -33,7 +33,7 @@ from review_outcome import (
     review_verdict,
     unsettled_at_selection,
 )
-from round_caps import cap_notice, capped, round_of, superseded
+from round_caps import capped, grant_and_cap_notice, round_of, superseded
 
 
 def outcome_text(opening: str, result: dict[str, Any]) -> str:
@@ -252,8 +252,8 @@ def comment_body(
             " This round does not count toward the round cap of its antagonistic"
             " review round: the branch moved after this run selected it."
         )
-    if text is not None and capped(result):
-        text += cap_notice(result)
+    if text is not None:
+        text += grant_and_cap_notice(result)
     return text
 
 
@@ -357,7 +357,7 @@ def run_comment(args: argparse.Namespace) -> None:
     if superseded(result):
         # The round history counts this round apart from every cap.
         suffix += " stale=1"
-    suffix += run_parameters.footer_field(getattr(args, "run_parameters", ""))
+    suffix += grants.footer_field(getattr(args, "run_parameters", ""), result)
     marker = f"<!-- code-monkey {args.run_url} {result.get('verdict')}{suffix} -->"
     bot_login = str(result.get("bot_login") or "")
 

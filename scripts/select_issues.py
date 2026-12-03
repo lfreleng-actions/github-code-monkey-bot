@@ -327,6 +327,7 @@ def build_selection(args: argparse.Namespace) -> tuple[dict[str, Any], bytes]:
         continues=args.continues_run,
         stale=stale_rule,
         listed=listed,
+        grant=getattr(args, "antagonistic_rounds", ""),
     )
     if explicit_run:
         # Named issues: no listing, no scan, no ranking, the given

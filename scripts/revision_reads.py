@@ -19,6 +19,7 @@ import re
 import urllib.parse
 from typing import Any, cast
 
+import antagonistic_grant as grants
 import bot_github as github
 import copilot_review as review
 import issue_reads as reads
@@ -30,11 +31,10 @@ MAX_REVIEW_BODY = verdicts.MAX_BODY_BYTES
 # antagonistic hand-back's after it (DESIGN.md section 20.1); a run's
 # ``max_rounds`` input may set another.
 MAX_ROUNDS = 10
-# The ceiling over every segment, whatever a run's cap: the first
-# publication's ten and ten for each of the review bot's five
-# antagonistic rounds. Footer history that goes wrong still ends the
-# loop here.
-MAX_TOTAL_ROUNDS = 60
+# The ceiling over every segment for a pull request without an
+# antagonistic review grant; ``ceiling`` reads a grant's.
+MAX_TOTAL_ROUNDS = grants.MAX_TOTAL_ROUNDS
+ceiling = grants.ceiling
 # Superseded rounds per pull request: rounds that lost a race with
 # another run's push count toward no segment's cap, only the
 # ceiling above, so this bounds them apart.
@@ -50,16 +50,19 @@ HANDBACK = re.compile(
 )
 
 
-def round_cap_reached(round_number: int, segment: int, cap: int = MAX_ROUNDS) -> bool:
+def round_cap_reached(
+    round_number: int, segment: int, cap: int = MAX_ROUNDS, limit: int | None = None
+) -> bool:
     """Whether a pull request at these counts is at the round cap.
 
     ``round_number`` is the global round, ``segment`` the rounds in
-    the current antagonistic segment and ``cap`` the run's rounds per
-    segment. The selector asks with the rounds so far, the publisher
-    with the round it ran: either way ``cap`` in a segment, or sixty
-    in all, is the cap.
+    the current antagonistic segment, ``cap`` the run's rounds per
+    segment and ``limit`` the pull request's ``ceiling``, sixty when
+    None. The selector asks with the rounds so far, the publisher
+    with the round it ran: either way ``cap`` in a segment, or
+    ``limit`` in all, is the cap.
     """
-    return segment >= cap or round_number >= MAX_TOTAL_ROUNDS
+    return segment >= cap or round_number >= (limit or ceiling())
 
 
 def rounds_spent(round_number: int, stale: object) -> int:
@@ -73,12 +76,19 @@ def rounds_spent(round_number: int, stale: object) -> int:
     return round_number + (stale if type(stale) is int and stale > 0 else 0)
 
 
-def cap_reason(round_number: int, segment: int, cap: int = MAX_ROUNDS) -> str | None:
-    """Why the selector skips a pull request at these counts, or None."""
-    if not round_cap_reached(round_number, segment, cap):
+def cap_reason(
+    round_number: int, segment: int, cap: int = MAX_ROUNDS, limit: int | None = None
+) -> str | None:
+    """Why the selector skips a pull request at these counts, or None.
+
+    ``limit`` is the pull request's ``ceiling``, which the reason
+    names when it is the cap reached.
+    """
+    total = limit or ceiling()
+    if not round_cap_reached(round_number, segment, cap, total):
         return None
-    limit = MAX_TOTAL_ROUNDS if round_number >= MAX_TOTAL_ROUNDS else cap
-    return f"round cap of {limit} reached; a human must take over"
+    reached = total if round_number >= total else cap
+    return f"round cap of {reached} reached; a human must take over"
 
 
 def unanswered(

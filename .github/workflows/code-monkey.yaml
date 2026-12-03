@@ -159,6 +159,13 @@ on:
           issues, and pull-requests mode
         type: boolean
         default: false
+      antagonistic_rounds:
+        description: >-
+          Antagonistic reviews to allow the named pull requests: N more
+          (1-99), 0 = no cap, default = remove a grant; empty keeps
+          theirs (docs/DESIGN.md section 20.1). Needs pull_requests
+        type: string
+        default: ''
       continue_rounds:
         description: >-
           Whether the caller dispatches the next round of each pull
@@ -375,6 +382,9 @@ jobs:
       guidance_sha256: "${{ steps.digests.outputs.guidance }}"
       count: "${{ steps.chosen.outputs.count }}"
       matrix: "${{ steps.chosen.outputs.matrix }}"
+      # Each revision entry's antagonistic review grant, keyed by its
+      # pull request, small enough to pass in one environment string.
+      antagonistic_grants: "${{ steps.chosen.outputs.antagonistic_grants }}"
       run_agent: "${{ steps.chosen.outputs.run_agent }}"
       # Heads the scan skipped with no Copilot review, for the report.
       unreviewed_sha256: "${{ steps.digests.outputs.unreviewed }}"
@@ -563,6 +573,7 @@ jobs:
           OUTSTANDING_ONLY: "${{ inputs.outstanding_only }}"
           CONTINUES_RUN: "${{ inputs.continues_run }}"
           INHERIT: "${{ inputs.inherit_run_parameters }}"
+          ANTAGONISTIC_ROUNDS: "${{ inputs.antagonistic_rounds }}"
           ORG: "${{ inputs.org }}"
           # yamllint disable-line rule:line-length
           GUIDANCE_REPOSITORY: "${{ inputs.guidance_repository || format('{0}/.github', inputs.org) }}"
@@ -657,6 +668,17 @@ jobs:
             echo '::error::inherit_run_parameters needs one pull request' \
               'in pull_requests alone, in pull-requests mode'
             exit 1
+          fi
+          # A grant is the operator's word on the pull requests named:
+          # an issue's revision or a revise-only scan never grants.
+          if [ -n "$ANTAGONISTIC_ROUNDS" ]; then
+            [[ "$ANTAGONISTIC_ROUNDS" =~ ^(0|default|[1-9][0-9]?)$ ]] || {
+              echo '::error::antagonistic_rounds must be empty, 0, default' \
+                'or 1-99'
+              exit 1; }
+            [ "${PULL_COUNT:-0}" != 0 ] || {
+              echo '::error::antagonistic_rounds needs pull_requests'
+              exit 1; }
           fi
           repositories="$ISSUE_REPOSITORIES"
           # A scoped token must still reach the guidance repository
@@ -953,6 +975,7 @@ jobs:
           OUTSTANDING_ONLY: "${{ inputs.outstanding_only }}"
           CONTINUES_RUN: "${{ inputs.continues_run }}"
           INHERIT: "${{ inputs.inherit_run_parameters }}"
+          ANTAGONISTIC_ROUNDS: "${{ inputs.antagonistic_rounds }}"
           EXCLUDE_REPOS: "${{ steps.exclusions.outputs.csv }}"
           INCLUDE_DOTGITHUB: "${{ inputs.include_dotgithub }}"
           ALLOW_WORKFLOW_EDITS: "${{ inputs.allow_workflow_edits }}"
@@ -994,6 +1017,9 @@ jobs:
           fi
           if [ "$INHERIT" = true ]; then
             extra+=(--inherit-run-parameters)
+          fi
+          if [ -n "$ANTAGONISTIC_ROUNDS" ]; then
+            extra+=(--antagonistic-rounds "$ANTAGONISTIC_ROUNDS")
           fi
           # The publisher's footers name their run by this URL.
           if [ -n "$CONTINUES_RUN" ]; then
@@ -1058,10 +1084,16 @@ jobs:
           if [ "$MODE" != select ] && [ "$count" != 0 ]; then
             run_agent=true
           fi
+          grants="$(jq -c '[.include[]
+              | select((.pull_number // 0) > 0 and .antagonistic_cap != null)
+              | {key: ("\(.repository)#\(.pull_number)" | ascii_downcase),
+                 value: .antagonistic_cap}] | from_entries' \
+            artefacts/matrix.json)"
           {
             echo "count=$count"
             echo "run_agent=$run_agent"
             echo "matrix=$(jq -c . artefacts/matrix.json)"
+            echo "antagonistic_grants=$grants"
           } >> "$GITHUB_OUTPUT"
 
       - name: 'Record evidence digests'
@@ -2442,7 +2474,8 @@ jobs:
           mkdir -p artefacts
           usage='{}'
           if [ -s artefacts/check.json ]; then
-            usage="$(jq -c '{premium_requests, agent_seconds, models_used}' \
+            usage="$(jq -c '{premium_requests, agent_seconds, models_used,
+              antagonistic_cap, antagonistic_posted}' \
               artefacts/check.json)" || usage='{}'
           fi
           if [ "$FORK_EXISTS" = true ] && [ "$MINT_OUTCOME" = failure ]; then
@@ -2473,7 +2506,9 @@ jobs:
               comment_url: null, pr_title: null,
               premium_requests: ($usage.premium_requests | number),
               agent_seconds: ($usage.agent_seconds | number),
-              models_used: ($usage.models_used | ids)
+              models_used: ($usage.models_used | ids),
+              antagonistic_cap: ($usage.antagonistic_cap | number),
+              antagonistic_posted: ($usage.antagonistic_posted | number)
             }' > artefacts/result.json
 
       - name: 'Attach publish result'
@@ -2682,6 +2717,8 @@ jobs:
           ORG: "${{ inputs.org }}"
           NOMINEES: "${{ needs.report.outputs.antagonistic_pull_requests }}"
           HEADS: "${{ needs.report.outputs.antagonistic_heads }}"
+          # Grants come from the select job's selection, never a result.
+          GRANTS: "${{ needs.select.outputs.antagonistic_grants }}"
           RETRY_DELAYS: '15 60 240'
         run: |
           set -euo pipefail
@@ -2723,6 +2760,23 @@ jobs:
               exit 1
             fi
           done
+          # A grant goes to the review bot as max_rounds: 0 for no cap,
+          # or the total it may post. It is the one the selection
+          # resolved for the revision entry of that pull request, keyed
+          # in lower case: results are unauthenticated, so a forged one
+          # cannot widen it. A nominee without one is requested as
+          # before; a grant map of any other shape refuses every request.
+          if ! caps=$(jq -ce --args 'select(type == "object"
+                and all(.[]; type == "number"
+                  and (tostring | test("^(0|[1-9][0-9]{0,2})$"))))
+              | . as $grants
+              | reduce $ARGS.positional[] as $pull ({};
+                  $grants[$pull | ascii_downcase] as $cap
+                  | if $cap == null then . else .[$pull] = $cap end)' \
+              "${pulls[@]}" <<< "$GRANTS" 2> /dev/null); then
+            echo '::error::The selected grants are not 0-999'
+            exit 1
+          fi
           requested=()
           failed=()
           uncertain=()
@@ -2741,10 +2795,13 @@ jobs:
             if [ "$pass" -gt 1 ]; then sleep "${delays[pass - 2]}"; fi
             left=()
             for pull in "${pending[@]}"; do
+              grant=()
+              cap=$(jq -r --arg pull "$pull" '.[$pull] // empty' <<< "$caps")
+              [ -z "$cap" ] || grant=(-f max_rounds="$cap")
               status=0
               answer=$(gh workflow run code-review-antagonistic.yaml \
                 --repo "$REPOSITORY" -f dry_run=false -f pull_requests="$pull" \
-                2>&1) || status=$?
+                "${grant[@]}" 2>&1) || status=$?
               [ -z "$answer" ] || printf '%s\n' "$answer"
               if [ "$status" -eq 0 ]; then
                 requested+=("$pull")

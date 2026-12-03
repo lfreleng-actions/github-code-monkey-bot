@@ -43,6 +43,7 @@ class Rounds:
         continues: str = "",
         stale: StaleRule = OFF,
         listed: frozenset[str] | None = frozenset(),
+        grant: str = "",
     ) -> None:
         """Remember what every build needs; ``skips`` are the counters and the named list.
 
@@ -53,7 +54,9 @@ class Rounds:
         of the run that dispatched it, must have published a counted
         round on the pull request. ``stale`` is the run's rule for
         pending statuses left too long. ``listed`` are the listed issue
-        authors every round's issue must pass.
+        authors every round's issue must pass. ``grant``, the checked
+        ``antagonistic_rounds`` input, applies to the named pull
+        requests alone; every other round keeps its footer's grant.
         """
         self.org = org
         self.bot = bot
@@ -65,6 +68,7 @@ class Rounds:
         self.allowed = allowed
         self.outstanding_only = outstanding_only
         self.continues = continues
+        self.grant = grant
 
     def named(self, pulls: list[tuple[str, int]]) -> list[Round]:
         """A builder per pull request the operator named; a miss is a named skip."""
@@ -84,6 +88,7 @@ class Rounds:
                         explicit=True,
                         require_outstanding=self.outstanding_only,
                         continues=self.continues,
+                        grant=self.grant,
                     )
                 except Skip as exc:
                     self.skipped[exc.counter] += 1

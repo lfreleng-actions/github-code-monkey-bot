@@ -149,5 +149,8 @@ def answerable(item: dict[str, Any]) -> bool:
     if caps.superseded(item):
         return True
     return not revisions.round_cap_reached(
-        caps.spent_of(item), caps.segment_of(item), caps.cap_of(item)
+        caps.spent_of(item),
+        caps.segment_of(item),
+        caps.cap_of(item),
+        caps.ceiling_of(item),
     )

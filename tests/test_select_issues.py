@@ -2180,6 +2180,7 @@ class WriteOutputsTest(unittest.TestCase):
                             "sudo_and_containers": False,
                             "allow_workflow_edits": False,
                             "allow_precommit_config_edits": False,
+                            "antagonistic_cap": None,
                         }
                     ]
                 },
@@ -2237,6 +2238,21 @@ class WriteOutputsTest(unittest.TestCase):
                 matrix = json.loads((Path(tmp) / "matrix.json").read_text("utf-8"))
                 (entry,) = matrix["include"]
                 self.assertIs(entry["allow_precommit_config_edits"], expected)
+
+    def test_matrix_carries_the_antagonistic_review_grant(self) -> None:
+        """The request job's grant is the selection's, in range or none (#271)."""
+        cases = ((5, 5), (0, 0), (None, None), ("5", None), (1000, None), (True, None))
+        for recorded, expected in cases:
+            with self.subTest(recorded=recorded), tempfile.TemporaryDirectory() as tmp:
+                issue = self.chosen_issue()
+                if recorded is not None:
+                    issue["antagonistic_cap"] = recorded
+                outputs.write_outputs(Path(tmp), sample_selection([issue]), b"g\n")
+                matrix = json.loads((Path(tmp) / "matrix.json").read_text("utf-8"))
+                (entry,) = matrix["include"]
+                cap: object = entry["antagonistic_cap"]
+                self.assertEqual(cap, expected)
+                self.assertIs(isinstance(cap, bool), False)
 
     def test_title_cannot_inject_rows(self) -> None:
         """Line breaks in a public title stay inside its table cell."""

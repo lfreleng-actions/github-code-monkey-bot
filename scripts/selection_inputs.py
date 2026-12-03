@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+import antagonistic_grant as grants
 import explicit_issues as explicit_targets
 import fork_orgs as forks
 import issue_authors as authors
@@ -64,6 +65,14 @@ def parse_targets(
         raise SelectionError("outstanding_only needs pull_requests alone")
     if args.continues_run and not args.outstanding_only:
         raise SelectionError("continues_run needs outstanding_only")
+    try:
+        granted = grants.check_input(getattr(args, "antagonistic_rounds", ""))
+    except grants.GrantError as exc:
+        raise SelectionError(str(exc)) from exc
+    if granted and not pulls:
+        # A grant is the operator's word on a named pull request; an
+        # issue's revision or a revise-only scan never grants.
+        raise SelectionError("antagonistic_rounds needs named pull_requests")
     if getattr(args, "inherit_run_parameters", False) and (
         targets or len(pulls) != 1 or args.mode != "pull-requests"
     ):
@@ -183,6 +192,7 @@ def selection_parser(description: str | None) -> argparse.ArgumentParser:
     parser.add_argument("--outstanding-only", action="store_true")
     parser.add_argument("--continues-run", default="")
     parser.add_argument("--inherit-run-parameters", action="store_true")
+    parser.add_argument("--antagonistic-rounds", default="")
     parser.add_argument("--exclude-file", type=Path)
     parser.add_argument("--exclude-repos", default="")
     parser.add_argument("--fork-orgs", type=Path, required=True)

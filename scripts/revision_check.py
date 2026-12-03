@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 from typing import Any, cast
 
+import antagonistic_grant as grants
 import inherited_checks
 import proposal_policy as policy
 import review_outcome as outcome
@@ -73,11 +74,20 @@ def check_entry(data: dict[str, Any]) -> None:
     segment = data.get("segment_round", data["round"])
     if type(segment) is not int or not 1 <= segment <= int(data["round"]):
         raise PublishError("selection segment round is not within the round")
+    grant = data.get(grants.CAP_FIELD)
+    if grant is not None and grants.grant_of(data) is None:
+        raise PublishError("selection antagonistic review grant is out of range")
+    removed = data.get(grants.REVOKED_FIELD)
+    if removed is not None and (grants.revoked_of(data) is None or removed == grant):
+        raise PublishError("selection removed antagonistic review grant is invalid")
+    posted = data.get(grants.POSTED_FIELD)
+    if posted is not None and grants.posted_of(data) is None:
+        raise PublishError("selection antagonistic review count is not a count")
     stale = data.get("stale_rounds", 0)
     if (
         type(stale) is not int
         or not 0 <= stale < revisions.MAX_STALE_ROUNDS
-        or int(data["round"]) + stale > revisions.MAX_TOTAL_ROUNDS
+        or int(data["round"]) + stale > grants.selection_ceiling(data)
     ):
         raise PublishError("selection superseded rounds are not below their limits")
     threads = data.get("threads")

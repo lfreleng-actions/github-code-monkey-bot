@@ -11,6 +11,11 @@ effective values in every round footer as one compact, versioned
 ``inherit_run_parameters`` reads the latest one back. ``settle``
 computes the select job's effective values and the budgets that
 follow from them.
+
+Beside the inherited set the token may carry one optional field,
+``acap``: the pull request's antagonistic review grant, which every
+round reads back whatever ``inherit_run_parameters`` says
+(``antagonistic_grant``).
 """
 
 from __future__ import annotations
@@ -69,6 +74,12 @@ TOKEN_FIELDS = {
     "review": "request_review",
     "antagonistic": "request_antagonistic_review",
 }
+# The optional field for a pull request's antagonistic review grant:
+# the total the review bot may post, or ``0`` for no cap. It is not
+# inherited: written only when the pull request has a grant, and read
+# back on every round, so it changes no inherited value.
+GRANT_FIELD = "acap"
+GRANT_VALUE = re.compile(r"0|[1-9][0-9]{0,2}")
 # The select step's environment for each form value.
 FORM_ENV = {
     "model": "MODEL",
@@ -155,8 +166,11 @@ def validate(values: Mapping[str, object]) -> dict[str, str]:
     return {name: checked[name] for name in INHERITED}
 
 
-def encode(values: Mapping[str, object]) -> str:
-    """The footer token's value: ``v1:`` then the checked fields."""
+def encode(values: Mapping[str, object], grant: int | None = None) -> str:
+    """The footer token's value: ``v1:`` then the checked fields.
+
+    ``grant``, when not None, adds the ``acap`` field last.
+    """
     checked = validate(values)
     fields: list[str] = []
     for key, name in TOKEN_FIELDS.items():
@@ -166,7 +180,17 @@ def encode(values: Mapping[str, object]) -> str:
         if name in BOOLEANS:
             value = "1" if value == "true" else "0"
         fields.append(f"{key}:{value}")
+    if grant is not None:
+        fields.append(f"{GRANT_FIELD}:{grant_text(grant)}")
     return f"{VERSION}:{','.join(fields)}"
+
+
+def grant_text(grant: object) -> str:
+    """A grant as the token spells it, or raise ``ParameterError``."""
+    text = str(grant) if type(grant) is int else ""
+    if not GRANT_VALUE.fullmatch(text):
+        raise ParameterError(GRANT_FIELD, "must be 0 or 1-999")
+    return text
 
 
 def decode(token: str) -> dict[str, str]:
@@ -174,16 +198,38 @@ def decode(token: str) -> dict[str, str]:
 
     The token is the App's own text, but read back it is input: a
     version, field or value this module would not write fails, naming
-    the field.
+    the field. An ``acap`` field is checked and left out of the set.
     """
+    return parse(token)[0]
+
+
+def grant_of(token: str) -> int | None:
+    """The antagonistic review grant a footer token records, or None.
+
+    The whole token is checked as ``decode`` checks it; any field that
+    fails raises ``ParameterError``.
+    """
+    return parse(token)[1]
+
+
+def parse(token: str) -> tuple[dict[str, str], int | None]:
+    """The inherited set and the grant a footer token records, both checked."""
     if len(token) > MAX_TOKEN or not token.isascii():
         raise ParameterError("params", "longer than a token or not ASCII")
     version, colon, body = token.partition(":")
     if version != VERSION or not colon:
         raise ParameterError("params", f"version is not {VERSION}")
     values: dict[str, str] = {}
+    grant: int | None = None
     for field in body.split(","):
         key, colon, value = field.partition(":")
+        if key == GRANT_FIELD and colon:
+            if grant is not None:
+                raise ParameterError(GRANT_FIELD, "given twice")
+            if not GRANT_VALUE.fullmatch(value):
+                raise ParameterError(GRANT_FIELD, "must be 0 or 1-999")
+            grant = int(value)
+            continue
         name = TOKEN_FIELDS.get(key)
         if name is None or not colon:
             raise ParameterError("params", f"unknown field {ascii(key)}")
@@ -199,24 +245,34 @@ def decode(token: str) -> dict[str, str]:
         if name != "fusion_tier":
             raise ParameterError(name, "missing")
     values.setdefault("fusion_tier", "")
-    return validate(values)
+    return validate(values), grant
 
 
-def footer_field(token: str) -> str:
+def footer_field(token: str, grant: int | None = None) -> str:
     """The footer's `` params=`` field, or nothing when the run gave none valid.
 
     Every footer, a failed round's or a handoff's too, records the
-    parameters its run used, so a hand-back round can inherit them
-    (DESIGN.md 20.1).
+    parameters its run used, so a hand-back round can inherit them,
+    and the pull request's antagonistic review grant, ``grant``, so
+    the next round keeps it (DESIGN.md 20.1).
     """
     if not token:
         return ""
     try:
-        decode(token)
+        if grant_of(token) is not None:
+            raise ParameterError(GRANT_FIELD, "the run's token carries a grant")
     except ParameterError as exc:
         print(f"::warning::run parameters not recorded: {exc}")
         return ""
-    return f" params={token}"
+    if grant is None:
+        return f" params={token}"
+    try:
+        granted = f"{token},{GRANT_FIELD}:{grant_text(grant)}"
+        parse(granted)
+    except ParameterError as exc:
+        print(f"::warning::antagonistic review grant not recorded: {exc}")
+        return f" params={token}"
+    return f" params={granted}"
 
 
 def form_values(environ: Mapping[str, str]) -> dict[str, str]:

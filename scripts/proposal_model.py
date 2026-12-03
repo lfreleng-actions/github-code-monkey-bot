@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
+import antagonistic_grant as grants
 import hook_runs
 import proposal_policy as policy
 import review_outcome as outcome
@@ -99,6 +100,11 @@ class Check:
     # Superseded rounds before this one: the ceiling reads them with
     # ``round`` (DESIGN.md 20.1).
     stale_rounds: int = 0
+    # The pull request's antagonistic review grant (0: no cap; None:
+    # none) and the reviews it had at selection: the ceiling reads
+    # them, the footer records the grant (DESIGN.md 20.1).
+    antagonistic_cap: int | None = None
+    antagonistic_posted: int | None = None
     # When the pull request opened: the publisher's recount of the
     # round history scopes its footers there, as the selector did.
     pull_opened_at: str = ""
@@ -185,6 +191,8 @@ class Check:
             check.segment_round = segment if type(segment) is int else check.round
             stale = entry.get("stale_rounds")
             check.stale_rounds = stale if type(stale) is int else 0
+            check.antagonistic_cap = grants.grant_of(entry)
+            check.antagonistic_posted = grants.posted_of(entry)
             check.pull_opened_at = str(pull.get("created_at") or "")
             check.conflicted = pull.get("mergeable") is False
             # ``held``: the word a footer's ``pending`` keeps until answered.
@@ -266,6 +274,8 @@ class Check:
             "max_rounds": self.max_rounds,
             "segment_round": self.segment_round,
             "stale_rounds": self.stale_rounds,
+            "antagonistic_cap": self.antagonistic_cap,
+            "antagonistic_posted": self.antagonistic_posted,
             "pull_opened_at": self.pull_opened_at,
             # The push and respond steps read each thread's ``held`` word.
             "threads": self.threads,
