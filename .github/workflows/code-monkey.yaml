@@ -1160,9 +1160,10 @@ jobs:
       # The agent's egress lists, literal at one commit of the
       # organisation .github release: no input, form field or issue
       # text can widen them.
-      AGENT_ORG_LIST: '@dfa09089d9d88230380539d2116810910347d378'  # v0.22.0
       # yamllint disable-line rule:line-length
-      AGENT_BOT_LIST: 'lfreleng-actions//.github/harden-runner/bots/code_monkey.txt@dfa09089d9d88230380539d2116810910347d378'  # v0.22.0
+      AGENT_ORG_ALLOWLIST: '@dfa09089d9d88230380539d2116810910347d378'  # v0.22.0
+      # yamllint disable-line rule:line-length
+      AGENT_BOT_ALLOWLIST: 'lfreleng-actions//.github/harden-runner/bots/code_monkey.txt@dfa09089d9d88230380539d2116810910347d378'  # v0.22.0
     steps:
       # The select job resolved the operator's egress mode
       # (docs/DESIGN.md section 7.5). allow-list loads the organisation
@@ -1181,9 +1182,9 @@ jobs:
         uses: lfreleng-actions/harden-runner-block-action@65ff87957e1cac2de3203a85dbb07c31810321cb  # v0.16.4
         with:
           # yamllint disable-line rule:line-length
-          config: "${{ needs.select.outputs.agent_egress_mode == 'allow-list' && env.AGENT_ORG_LIST || env.AGENT_BOT_LIST }}"
+          config: "${{ needs.select.outputs.agent_egress_mode == 'allow-list' && env.AGENT_ORG_ALLOWLIST || env.AGENT_BOT_ALLOWLIST }}"
           # yamllint disable-line rule:line-length
-          supplemental_config: "${{ needs.select.outputs.agent_egress_mode == 'allow-list' && env.AGENT_BOT_LIST || '' }}"
+          supplemental_config: "${{ needs.select.outputs.agent_egress_mode == 'allow-list' && env.AGENT_BOT_ALLOWLIST || '' }}"
           # yamllint disable-line rule:line-length
           supplemental_required: "${{ needs.select.outputs.agent_egress_mode == 'allow-list' }}"
           allow_list_summary: 'false'
