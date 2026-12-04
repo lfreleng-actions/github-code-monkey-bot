@@ -5059,6 +5059,76 @@ class PrecommitConfigSwitchContracts(ReusableWorkflowCase):
                 self.assertNotIn(switch, job)
 
 
+class MessageCheckContracts(ReusableWorkflowCase):
+    """Every session can run the publisher's message rules on its chain (#279)."""
+
+    CHECK = "monkey-assets/scripts/message_check.py"
+
+    def assemble(self, task: str) -> str:
+        """Run the assemble step in a scratch job directory; return prompt.md."""
+        step = self.step("author", "Assemble prompt")
+        with tempfile.TemporaryDirectory() as holder:
+            work = Path(holder).resolve()
+            for directory in ("artefacts", "evidence", "workspace"):
+                (work / directory).mkdir()
+            (work / "evidence" / "agents.md").write_text("g", encoding="utf-8")
+            prompts = work / "monkey-assets" / "prompt"
+            prompts.mkdir(parents=True)
+            for name in ("author.md", "revise.md"):
+                (prompts / name).write_text("p\n", encoding="utf-8")
+            subprocess.run(
+                ["bash", "-e", "-c", str(step["run"])],
+                cwd=work,
+                env={"PATH": os.environ["PATH"], "TASK": task},
+                check=True,
+            )
+            text = (work / "artefacts" / "prompt.md").read_text(encoding="utf-8")
+            return text.replace(str(work), "<job>")
+
+    @unittest.skipUnless(shutil.which("bash"), "needs bash")
+    @unittest.expectedFailure  # message check: next commit.
+    def test_runtime_context_names_the_check(self) -> None:
+        """Both tasks get the command, by its absolute path in the assets checkout."""
+        for task in ("issue", "revise"):
+            with self.subTest(task=task):
+                self.assertIn(
+                    f"- commit message check: `python3 <job>/{self.CHECK} <base>`",
+                    self.assemble(task).splitlines(),
+                )
+
+    @unittest.expectedFailure  # message check: next commit.
+    def test_check_line_takes_no_input(self) -> None:
+        """The line names a fixed path: no expression, input or variable but the cwd."""
+        script = str(self.step("author", "Assemble prompt")["run"])
+        lines = [line for line in command_lines(script) if self.CHECK in line]
+        self.assertEqual(len(lines), 1)
+        self.assertNotIn("${{", lines[0])
+        self.assertIn('"$(pwd)"', lines[0])
+        self.assertEqual(lines[0].count("$"), 1)
+
+    @unittest.expectedFailure  # message check: next commit.
+    def test_session_may_read_the_scripts(self) -> None:
+        """The CLI grants the scripts directory, so the session may run the check."""
+        raw = str(self.step("author", "agent")["run"])
+        self.assertIn('scripts="$(pwd)/monkey-assets/scripts"', raw)
+        self.assertIn('--add-dir "$scripts"', flatten(raw))
+        self.assertLess(
+            line_number(raw, 'scripts="$(pwd)/monkey-assets/scripts"'),
+            line_number(raw, "cd workspace"),
+        )
+
+    @unittest.expectedFailure  # message check: next commit.
+    def test_prompts_state_the_rule_and_the_step(self) -> None:
+        """Both prompts state the wrap rule and ask for the check before the manifest."""
+        for path in (PROMPT, REVISE_PROMPT):
+            text = squash(path.read_text(encoding="utf-8"))
+            with self.subTest(prompt=path.name):
+                self.assertIn("longer than 72 characters", text)
+                self.assertIn("unless the line holds a URL", text)
+                self.assertIn("commit message check the runtime context names", text)
+                self.assertIn("amend until it exits 0", text)
+
+
 class CronCallerContracts(WorkflowCase):
     """The dispatch-only caller: triggers, dispatch form and what it forwards."""
 
