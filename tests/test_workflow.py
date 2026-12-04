@@ -5086,7 +5086,6 @@ class MessageCheckContracts(ReusableWorkflowCase):
             return text.replace(str(work), "<job>")
 
     @unittest.skipUnless(shutil.which("bash"), "needs bash")
-    @unittest.expectedFailure  # message check: next commit.
     def test_runtime_context_names_the_check(self) -> None:
         """Both tasks get the command, by its absolute path in the assets checkout."""
         for task in ("issue", "revise"):
@@ -5096,7 +5095,6 @@ class MessageCheckContracts(ReusableWorkflowCase):
                     self.assemble(task).splitlines(),
                 )
 
-    @unittest.expectedFailure  # message check: next commit.
     def test_check_line_takes_no_input(self) -> None:
         """The line names a fixed path: no expression, input or variable but the cwd."""
         script = str(self.step("author", "Assemble prompt")["run"])
@@ -5106,7 +5104,6 @@ class MessageCheckContracts(ReusableWorkflowCase):
         self.assertIn('"$(pwd)"', lines[0])
         self.assertEqual(lines[0].count("$"), 1)
 
-    @unittest.expectedFailure  # message check: next commit.
     def test_session_may_read_the_scripts(self) -> None:
         """The CLI grants the scripts directory, so the session may run the check."""
         raw = str(self.step("author", "agent")["run"])
@@ -5117,7 +5114,6 @@ class MessageCheckContracts(ReusableWorkflowCase):
             line_number(raw, "cd workspace"),
         )
 
-    @unittest.expectedFailure  # message check: next commit.
     def test_prompts_state_the_rule_and_the_step(self) -> None:
         """Both prompts state the wrap rule and ask for the check before the manifest."""
         for path in (PROMPT, REVISE_PROMPT):

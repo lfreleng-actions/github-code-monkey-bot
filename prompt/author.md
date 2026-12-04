@@ -84,7 +84,12 @@ part and note it in your manifest reason.
      total change under 4 MiB. The workflow rejects a commit subject
      longer than the target's `.gitlint` `title-max-length` where it
      sets one, and 50 where it does not, even when the target's own
-     gitlint hook allows more. Do not add, edit, delete or rename a
+     gitlint hook allows more. It rejects a commit whose body holds a
+     line longer than 72 characters, unless the line holds a URL,
+     whatever the target's gitlint allows, and the target's hook may
+     not report one. Before you write the manifest, run the commit
+     message check the runtime context names, against `base_sha`,
+     and amend until it exits 0. Do not add, edit, delete or rename a
      protected file: agent instruction files (`AGENTS.md`,
      `CLAUDE.md`, `GEMINI.md`, `copilot-instructions.md`, `SKILL.md`,
      `.cursorrules` and the like at any depth; `.claude/`,

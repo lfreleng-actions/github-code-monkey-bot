@@ -121,7 +121,6 @@ class MessageCheckTest(unittest.TestCase):
         path.mkdir()
         return Repository(path, gitlint)
 
-    @unittest.expectedFailure  # message check: next commit.
     def test_clean_chain(self) -> None:
         """Three good commits: exit 0 and nothing printed."""
         repo = self.repository()
@@ -130,7 +129,6 @@ class MessageCheckTest(unittest.TestCase):
         proc = run_check(repo.root, repo.base)
         self.assertEqual((proc.returncode, proc.stdout), (0, ""))
 
-    @unittest.expectedFailure  # message check: next commit.
     def test_long_body_line_names_its_commit(self) -> None:
         """A 73-character line in the second commit names that commit alone."""
         repo = self.repository()
@@ -147,7 +145,6 @@ class MessageCheckTest(unittest.TestCase):
         self.assertNotIn(first, proc.stdout)
         self.assertNotIn(third, proc.stdout)
 
-    @unittest.expectedFailure  # message check: next commit.
     def test_url_line_passes(self) -> None:
         """A long line that holds a URL is exempt."""
         repo = self.repository()
@@ -155,7 +152,6 @@ class MessageCheckTest(unittest.TestCase):
         repo.commit(f"Fix: Link\n\n{url}\n\n{SIGN_OFF}\n")
         self.assertEqual(run_check(repo.root, repo.base).returncode, 0)
 
-    @unittest.expectedFailure  # message check: next commit.
     def test_subject_limit_follows_the_base(self) -> None:
         """The limit is the base's .gitlint, or 50 where there is none."""
         for gitlint, limit in (
@@ -173,7 +169,6 @@ class MessageCheckTest(unittest.TestCase):
                 self.assertIn(short, proc.stdout)
                 self.assertIn(f"exceeds {limit}", proc.stdout)
 
-    @unittest.expectedFailure  # message check: next commit.
     def test_lower_case_type(self) -> None:
         """A subject rule, not the wrap rule alone: the check is the publisher's."""
         repo = self.repository()
@@ -183,7 +178,6 @@ class MessageCheckTest(unittest.TestCase):
         self.assertIn(short, proc.stdout)
         self.assertIn("capitalised", proc.stdout)
 
-    @unittest.expectedFailure  # message check: next commit.
     def test_long_line_beside_a_long_sign_off(self) -> None:
         """The case gitlint misses: its trailer exemption waives the whole body."""
         repo = self.repository()
@@ -194,7 +188,6 @@ class MessageCheckTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         self.assertIn(short, proc.stdout)
 
-    @unittest.expectedFailure  # message check: next commit.
     def test_cannot_run(self) -> None:
         """An unknown base, or no repository at all: exit 2."""
         repo = self.repository()
@@ -210,7 +203,6 @@ class MessageCheckTest(unittest.TestCase):
                 self.assertEqual(proc.returncode, 2)
                 self.assertIn("message_check: cannot run", proc.stderr)
 
-    @unittest.expectedFailure  # message check: next commit.
     def test_verdicts_match_the_publisher(self) -> None:
         """Over a table of messages, a finding is exactly a publisher rejection."""
         messages = [

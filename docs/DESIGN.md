@@ -953,6 +953,13 @@ which bounds `max_runtime_minutes` at 330.
   the placeholder's fits within 72 columns. The runtime context names
   it as a placeholder, and the bot identity never reaches the author
   job's git configuration.
+- A commit message check, `scripts/message_check.py` in the assets
+  checkout, which the runtime context names by its absolute path for
+  both tasks. The session runs it from the checkout against the base
+  its chain sits on; it applies the publisher's own message rules to
+  each commit (§8 step 4) and reads the local repository alone. Its
+  verdict is advice to the agent: no later job reads it, and the
+  publisher's verdict stands on its own run of the same rules.
 
 ### 7.2 Copilot CLI invocation
 
@@ -980,6 +987,7 @@ cd workspace && copilot --prompt="$prompt" --model="$MODEL" \
   --allow-all-tools \
   --deny-tool="$deny" \
   --add-dir "$artefacts" \
+  --add-dir "$scripts" \
   --secret-env-vars=COPILOT_GITHUB_TOKEN \
   --log-dir="$artefacts/copilot-logs" \
   --usage-output-file "$artefacts/usage.json" \
@@ -996,7 +1004,11 @@ below.
 
 The working directory is the target checkout; `--add-dir` grants
 the artefacts directory, where the agent writes its manifest and
-the workflow keeps the prompt, packet and guidance.
+the workflow keeps the prompt, packet and guidance, and the assets
+checkout's `scripts` directory, since the CLI refuses a command that
+names a path outside its granted directories and the message check
+(§7.1) lives there. No step after the session runs anything from the
+assets checkout, and §4.1 already grants the session the runner.
 
 `--no-custom-instructions` stops the CLI loading instruction files
 from the checkout on its own terms. The prompt injects the org
@@ -1064,7 +1076,13 @@ The workflow facts the prompt adds, four in all:
    parent. At most five commits and 100 file changes per commit;
    under 4 MiB in total; a subject within the target's `.gitlint`
    `title-max-length`, or 50 where it sets none, as the publisher
-   enforces (§8) even where the target's gitlint is looser; no
+   enforces (§8) even where the target's gitlint is looser; no body
+   line over 72 characters outside a line that holds a URL, which
+   the target's gitlint may allow (a default of 80, a higher limit,
+   or the organisation's waiver beside a long sign-off) and the
+   publisher still rejects, so the agent runs the message check of
+   §7.1 against its base before writing the manifest and amends
+   until it exits 0; no
    change to a protected file, which the prompt names by class
    (agent instruction files, review and gate configuration,
    licences) with the examples §8 lists, abstaining and naming the
@@ -1378,7 +1396,10 @@ For each selected issue:
    ≤ 72 outside URL lines, and valid UTF-8 throughout, since the API
    takes text. The wrap rule reads the body without git's conflict
    comment or any `*-by` line (§5). Compose the
-   trailers (§5).
+   trailers (§5). `message_check.py` gives the session the same
+   rules before it hands back (§7.1): it calls `compose_message` and
+   `parse_title_limit` and holds no copy of a rule, so a rule added
+   here reaches the session with no edit there.
 5. **Resolve the fork organisation.** The matrix entry names it;
    the step requires it to match the bot pool pattern, to differ
    from the target organisation, and to equal what the committed
@@ -2586,6 +2607,7 @@ scripts/ledger.py                        run ledger (shared, unused here)
 scripts/proposal_fetch.py                proposal cap table over artifact_fetch
 scripts/proposal_policy.py               the rules a proposal must pass
 scripts/message_trailers.py              trailer lines kept out of the body
+scripts/message_check.py                 those message rules, run by a session
 
 scripts/proposal_check.py                offline bundle verification
 scripts/protected_links.py               protected symlinks in the base tree
@@ -3329,7 +3351,13 @@ publish.py report --results DIR --output-md PATH --output-json PATH
     [--org ORG --github-output PATH] [--unreviewed-heads PATH]
 merge_state.py --result result.json --check check.json
     --output result.json
+message_check.py BASE    (run by the session, from inside its checkout)
 ```
+
+`message_check.py` prints one line per commit in `BASE..HEAD` whose
+message the publisher would reject, naming its short SHA, subject and
+the reason, and exits 0 with no finding, 1 with any, and 2 when it
+cannot run (no repository, an unknown base).
 
 `select_issues.py` refuses a run that passes neither `--issues` nor
 `--pull-requests`, unless it sets the flag the `revise_only` input
@@ -4088,7 +4116,11 @@ had not finished when the selection read the head, so the absence
 of a failing check is not evidence it passed, and that it still runs
 the repository's tests before it finishes. The bundle step reads the
 base the agent chose, accepting nothing but the two recorded values
-on the command line. The trust boundary of §4 stands: the job holds
+on the command line. The runtime context names the message check of
+§7.1 for a round as for a first session; a round amends published
+commits, and there a long body line beside the published sign-off
+would otherwise pass the target's gitlint and fail the publisher.
+The trust boundary of §4 stands: the job holds
 no write credential and the fork is public.
 
 ### 20.3 The publish job
