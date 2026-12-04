@@ -382,8 +382,22 @@ Consequences the implementation has to handle:
   `Co-authored-by` trailer for the **assistant**, Copilot, whichever
   model served it (§10.3), and
   `Signed-off-by: <bot login>[bot] <id+login[bot]@users.noreply.github.com>`.
+  It reads the trailer block from the end of the message, after
+  removing the conflict comment git leaves there when a session
+  concludes a stopped rebase or cherry-pick without an editor: a
+  `# Conflicts:` line, then one or more lines that start with `#` and
+  a tab, then nothing but blank lines. A `#` line anywhere else is the
+  author's text. A `*-by` line the block does not reach, because text
+  follows it, is a trailer all the same: the publisher drops it from
+  the body before the wrap rule runs, collapsing the blank run it sat
+  in or beside to one blank line, so neither the rule nor the
+  published message sees it. A
+  revision amends published commits, whose 113-character sign-off
+  would otherwise stand in the body (§7.1, §20).
   It rejects a subject over the repository's `.gitlint` limit or
-  lacking a capitalised Conventional Commit type.
+  lacking a capitalised Conventional Commit type, and a body line
+  over 72 characters that holds no URL, whatever the target's gitlint
+  allows.
 - **File modes and symlinks.** `FileAddition` carries a path and
   base64 contents; it cannot set the executable bit or create a
   symlink, and nothing in the mutation says it preserves the mode of
@@ -1362,7 +1376,9 @@ For each selected issue:
    requires,
    no trailing punctuation, blank line after the subject, body lines
    ≤ 72 outside URL lines, and valid UTF-8 throughout, since the API
-   takes text. Compose the trailers (§5).
+   takes text. The wrap rule reads the body without git's conflict
+   comment or any `*-by` line (§5). Compose the
+   trailers (§5).
 5. **Resolve the fork organisation.** The matrix entry names it;
    the step requires it to match the bot pool pattern, to differ
    from the target organisation, and to equal what the committed
@@ -2569,6 +2585,7 @@ scripts/preflight.py                     pre-flight gate (shared)
 scripts/ledger.py                        run ledger (shared, unused here)
 scripts/proposal_fetch.py                proposal cap table over artifact_fetch
 scripts/proposal_policy.py               the rules a proposal must pass
+scripts/message_trailers.py              trailer lines kept out of the body
 
 scripts/proposal_check.py                offline bundle verification
 scripts/protected_links.py               protected symlinks in the base tree

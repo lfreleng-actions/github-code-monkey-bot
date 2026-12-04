@@ -580,7 +580,6 @@ class StrandedTrailersTest(unittest.TestCase):
         self.assertEqual(headline, "Fix: X")
         return body
 
-    @unittest.expectedFailure  # stranded trailers: next commit.
     def test_conflict_comment_after_trailers(self) -> None:
         """git's conflict comment ends the message; the trailers still compose."""
         for gap in ("", "\n"):
@@ -589,7 +588,6 @@ class StrandedTrailersTest(unittest.TestCase):
                 self.assertEqual(body, f"Why.\n\n{COAUTHOR}\n{SIGN_OFF}")
                 self.assertNotIn("#", body)
 
-    @unittest.expectedFailure  # stranded trailers: next commit.
     def test_conflict_comment_after_a_blank_line(self) -> None:
         """The same block set off by a blank line composes the same way."""
         tail = CONFLICT_TAIL.replace("# Conflicts:", "\n# Conflicts:")
@@ -603,7 +601,6 @@ class StrandedTrailersTest(unittest.TestCase):
                 body = self.compose(f"Fix: X\n\nWhy.\n\n{tail}\n")
                 self.assertEqual(body, f"Why.\n\n{tail}\n\n{COAUTHOR}\n{SIGN_OFF}")
 
-    @unittest.expectedFailure  # stranded trailers: next commit.
     def test_published_block_then_new_text(self) -> None:
         """An amended published commit keeps its paragraph, not its trailers."""
         message = (
@@ -613,7 +610,6 @@ class StrandedTrailersTest(unittest.TestCase):
         body = self.compose(message)
         self.assertEqual(body, f"Why.\n\nAnother paragraph.\n\n{COAUTHOR}\n{SIGN_OFF}")
 
-    @unittest.expectedFailure  # stranded trailers: next commit.
     def test_long_stranded_sign_off_is_not_wrapped(self) -> None:
         """A long sign-off in the body passes; long prose beside it does not."""
         message = f"Fix: X\n\n{PUBLISHED_SIGN_OFF}\n\nWhy.\n"
@@ -622,7 +618,6 @@ class StrandedTrailersTest(unittest.TestCase):
         with self.assertRaisesRegex(policy.Rejection, "exceeds 72"):
             self.compose(f"Fix: X\n\n{PUBLISHED_SIGN_OFF}\n\n{prose}\n")
 
-    @unittest.expectedFailure  # stranded trailers: next commit.
     def test_stranded_person_is_dropped(self) -> None:
         """A short sign-off naming a person never reaches the composed message."""
         person = "Signed-off-by: A Person <person@example.org>"
@@ -630,7 +625,6 @@ class StrandedTrailersTest(unittest.TestCase):
         self.assertNotIn(person, body)
         self.assertEqual(body, f"Why.\n\nMore.\n\n{COAUTHOR}\n{SIGN_OFF}")
 
-    @unittest.expectedFailure  # stranded trailers: next commit.
     def test_blank_run_joined_by_removal(self) -> None:
         """Blanks either side of a removed line collapse; others stay."""
         cases = (
@@ -644,11 +638,16 @@ class StrandedTrailersTest(unittest.TestCase):
                 body = self.compose(f"Fix: X\n\n{text}\n\nNote.\n")
                 self.assertEqual(body, f"{expected}\n\nNote.\n\n{COAUTHOR}\n{SIGN_OFF}")
 
-    @unittest.expectedFailure  # stranded trailers: next commit.
     def test_only_stranded_trailers(self) -> None:
         """A body of nothing else composes to the subject and the pair."""
         body = self.compose(f"Fix: X\n\n{COPILOT}\n\n{PLACEHOLDER}\n\n{CONFLICT_TAIL}")
         self.assertEqual(body, f"{COAUTHOR}\n{SIGN_OFF}")
+
+    def test_conflict_comment_alone_is_rejected(self) -> None:
+        """A message of blanks and the block is rejected, not a crash."""
+        for message in ("\n\n# Conflicts:\n#\tfile.py\n", "\n# Conflicts:\n#\tf\n"):
+            with self.subTest(message=message), self.assertRaises(policy.Rejection):
+                policy.compose_message(message, IDENTITY, 50)
 
 
 class CheckPullRequestTextTest(unittest.TestCase):

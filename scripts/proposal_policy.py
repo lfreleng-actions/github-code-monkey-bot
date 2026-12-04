@@ -16,6 +16,12 @@ import re
 from dataclasses import dataclass
 from typing import Any, cast
 
+from message_trailers import (
+    IDENTITY_TRAILER_RE,
+    drop_identity_lines,
+    strip_conflict_comment,
+)
+
 MAX_COMMITS = 5
 # createCommitOnBranch accepts at most 100 file changes per call.
 MAX_FILES_PER_COMMIT = 100
@@ -227,7 +233,7 @@ def split_message(message: str) -> tuple[str, list[str], list[str]]:
     interpreted, so a trailer glued to the subject is a rejection
     rather than a trailer.
     """
-    lines = message.rstrip("\n").split("\n")
+    lines = strip_conflict_comment(message.rstrip("\n").split("\n"))
     headline = lines[0].rstrip()
     rest = lines[1:]
     if rest and rest[0].strip():
@@ -340,11 +346,6 @@ def coauthor_for(model: str, mapping: dict[str, Any]) -> str:
     raise PublishError(f"no co-author mapping for model {model!r}")
 
 
-# A trailer whose key ends in -by (Signed-off-by, Co-authored-by,
-# Reviewed-by and the like) makes a claim about a person.
-IDENTITY_TRAILER_RE = re.compile(r"^[A-Za-z][A-Za-z-]*-by:", re.I)
-
-
 def compose_trailers(trailers: list[str], identity: Identity) -> list[str]:
     """Close the block with the assistant's co-author and the bot's sign-off.
 
@@ -363,6 +364,7 @@ def compose_message(message: str, identity: Identity, limit: int) -> tuple[str, 
     """Check one commit message and return the headline and composed body."""
     headline, body, trailers = split_message(message)
     check_headline(headline, limit)
+    body = drop_identity_lines(body)
     check_body(body)
     composed = compose_trailers(trailers, identity)
     body_text = "\n".join(body).rstrip("\n")
