@@ -93,7 +93,12 @@ round summary.
      placeholder it replaces. The same limits as a first session
      apply: at most five commits and 100 file changes per commit;
      under 4 MiB in total; a subject within the target's `.gitlint`
-     `title-max-length` or 50; no addition, edit, deletion or rename
+     `title-max-length` or 50; no body line longer than 72
+     characters, unless the line holds a URL, whatever the target's
+     gitlint allows, and the target's hook may not report one (before
+     you write the manifest, run the commit message check the runtime
+     context names, against the base the chain sits on, and amend
+     until it exits 0); no addition, edit, deletion or rename
      of a protected file: agent instruction files (`AGENTS.md`,
      `CLAUDE.md`, `GEMINI.md`, `copilot-instructions.md`, `SKILL.md`,
      `.cursorrules` and the like at any depth; `.claude/`,

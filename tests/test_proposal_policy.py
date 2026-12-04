@@ -556,6 +556,100 @@ class ComposeMessageTest(unittest.TestCase):
             policy.compose_message("Fix: X\n\n" + "y" * 80 + "\n", IDENTITY, 50)
 
 
+# The sign-off a published commit carries: 113 characters, as the App's is.
+PUBLISHED_SIGN_OFF = (
+    "Signed-off-by: lf-releng-code-monkey-bot[bot] "
+    "<123456789+lf-releng-code-monkey-bot[bot]@users.noreply.github.com>"
+)
+COPILOT = "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
+PLACEHOLDER = "Signed-off-by: Code Monkey <code-monkey@example.invalid>"
+# The tail git leaves when a stopped rebase or cherry-pick is concluded
+# without an editor (docker-build-matrix-action#59, round 8).
+CONFLICT_TAIL = (
+    f"{COPILOT}\n{PUBLISHED_SIGN_OFF}\n{PLACEHOLDER}\n"
+    "# Conflicts:\n#\ttests/test_buildinputs.py\n"
+)
+
+
+class StrandedTrailersTest(unittest.TestCase):
+    """Trailers the split leaves in the body never reach the wrap rule (#279)."""
+
+    def compose(self, message: str) -> str:
+        """The composed body, after checking the headline is untouched."""
+        headline, body = policy.compose_message(message, IDENTITY, 50)
+        self.assertEqual(headline, "Fix: X")
+        return body
+
+    def test_conflict_comment_after_trailers(self) -> None:
+        """git's conflict comment ends the message; the trailers still compose."""
+        for gap in ("", "\n"):
+            with self.subTest(gap=bool(gap)):
+                body = self.compose(f"Fix: X\n\nWhy.\n\n{gap}{CONFLICT_TAIL}")
+                self.assertEqual(body, f"Why.\n\n{COAUTHOR}\n{SIGN_OFF}")
+                self.assertNotIn("#", body)
+
+    def test_conflict_comment_after_a_blank_line(self) -> None:
+        """The same block set off by a blank line composes the same way."""
+        tail = CONFLICT_TAIL.replace("# Conflicts:", "\n# Conflicts:")
+        body = self.compose(f"Fix: X\n\nWhy.\n\n{tail}\n")
+        self.assertEqual(body, f"Why.\n\n{COAUTHOR}\n{SIGN_OFF}")
+
+    def test_other_hash_lines_stay(self) -> None:
+        """Only the conflict block goes; any other # line is the author's."""
+        for tail in ("# Conflicts:\n# Not a path line", "#\tpath/without/heading"):
+            with self.subTest(tail=tail):
+                body = self.compose(f"Fix: X\n\nWhy.\n\n{tail}\n")
+                self.assertEqual(body, f"Why.\n\n{tail}\n\n{COAUTHOR}\n{SIGN_OFF}")
+
+    def test_published_block_then_new_text(self) -> None:
+        """An amended published commit keeps its paragraph, not its trailers."""
+        message = (
+            f"Fix: X\n\nWhy.\n\n{COPILOT}\n{PUBLISHED_SIGN_OFF}\n\n"
+            f"Another paragraph.\n\n{PLACEHOLDER}\n"
+        )
+        body = self.compose(message)
+        self.assertEqual(body, f"Why.\n\nAnother paragraph.\n\n{COAUTHOR}\n{SIGN_OFF}")
+
+    def test_long_stranded_sign_off_is_not_wrapped(self) -> None:
+        """A long sign-off in the body passes; long prose beside it does not."""
+        message = f"Fix: X\n\n{PUBLISHED_SIGN_OFF}\n\nWhy.\n"
+        self.assertEqual(self.compose(message), f"Why.\n\n{COAUTHOR}\n{SIGN_OFF}")
+        prose = "y" * 73
+        with self.assertRaisesRegex(policy.Rejection, "exceeds 72"):
+            self.compose(f"Fix: X\n\n{PUBLISHED_SIGN_OFF}\n\n{prose}\n")
+
+    def test_stranded_person_is_dropped(self) -> None:
+        """A short sign-off naming a person never reaches the composed message."""
+        person = "Signed-off-by: A Person <person@example.org>"
+        body = self.compose(f"Fix: X\n\nWhy.\n\n{person}\n\nMore.\n")
+        self.assertNotIn(person, body)
+        self.assertEqual(body, f"Why.\n\nMore.\n\n{COAUTHOR}\n{SIGN_OFF}")
+
+    def test_blank_run_joined_by_removal(self) -> None:
+        """Blanks either side of a removed line collapse; others stay."""
+        cases = (
+            ("Why.\n\n\nSigned-off-by: A <a@b.org>\n\nMore.", "Why.\n\nMore."),
+            ("Why.\n\nSigned-off-by: A <a@b.org>\n\n\nMore.", "Why.\n\nMore."),
+            ("Why.\nSigned-off-by: A <a@b.org>\nMore.", "Why.\nMore."),
+            ("Why.\n\n\nMore.\nSigned-off-by: A <a@b.org>", "Why.\n\n\nMore."),
+        )
+        for text, expected in cases:
+            with self.subTest(text=text):
+                body = self.compose(f"Fix: X\n\n{text}\n\nNote.\n")
+                self.assertEqual(body, f"{expected}\n\nNote.\n\n{COAUTHOR}\n{SIGN_OFF}")
+
+    def test_only_stranded_trailers(self) -> None:
+        """A body of nothing else composes to the subject and the pair."""
+        body = self.compose(f"Fix: X\n\n{COPILOT}\n\n{PLACEHOLDER}\n\n{CONFLICT_TAIL}")
+        self.assertEqual(body, f"{COAUTHOR}\n{SIGN_OFF}")
+
+    def test_conflict_comment_alone_is_rejected(self) -> None:
+        """A message of blanks and the block is rejected, not a crash."""
+        for message in ("\n\n# Conflicts:\n#\tfile.py\n", "\n# Conflicts:\n#\tf\n"):
+            with self.subTest(message=message), self.assertRaises(policy.Rejection):
+                policy.compose_message(message, IDENTITY, 50)
+
+
 class CheckPullRequestTextTest(unittest.TestCase):
     """``check_pull_request_text`` validates the manifest's title and body."""
 

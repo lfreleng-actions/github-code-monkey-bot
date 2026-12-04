@@ -1563,6 +1563,10 @@ jobs:
             printf -- '- repository AGENTS.md: %s\n' "$local_stub"
             printf -- '- artefacts directory (write manifest.json here):'
             printf -- ' `%s`\n' "$artefacts"
+            # The publisher's own message rules, run on the session's
+            # chain; advice to the agent, read by no later job.
+            printf -- '- commit message check: `python3 %s/%s <base>`\n' \
+              "$(pwd)" monkey-assets/scripts/message_check.py
           } > artefacts/prompt.md
 
       - name: 'Run coding agent (Copilot)'
@@ -1586,6 +1590,9 @@ jobs:
               exit 1 ;;
           esac
           artefacts="$(pwd)/artefacts"
+          # The CLI refuses a path outside its granted directories, so
+          # the message check the runtime context names needs this one.
+          scripts="$(pwd)/monkey-assets/scripts"
           mkdir -p "$artefacts/copilot-logs"
           prompt="$(cat "$artefacts/prompt.md")"
           # gh is denied because the agent has nothing to authenticate
@@ -1616,6 +1623,7 @@ jobs:
             --allow-all-tools \
             --deny-tool="$deny" \
             --add-dir "$artefacts" \
+            --add-dir "$scripts" \
             --secret-env-vars=COPILOT_GITHUB_TOKEN \
             --no-ask-user --no-custom-instructions --disable-builtin-mcps \
             --no-auto-update --no-color \
