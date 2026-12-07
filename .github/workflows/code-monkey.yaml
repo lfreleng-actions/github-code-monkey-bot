@@ -1161,9 +1161,9 @@ jobs:
       # organisation .github release: no input, form field or issue
       # text can widen them.
       # yamllint disable-line rule:line-length
-      AGENT_ORG_ALLOWLIST: '@dfa09089d9d88230380539d2116810910347d378'  # v0.22.0
+      AGENT_ORG_ALLOWLIST: '@92d676d006ece545f46a3ce022d13c5da01e36a7'  # v0.23.3
       # yamllint disable-line rule:line-length
-      AGENT_BOT_ALLOWLIST: 'lfreleng-actions//.github/harden-runner/bots/code_monkey.txt@dfa09089d9d88230380539d2116810910347d378'  # v0.22.0
+      AGENT_BOT_ALLOWLIST: 'lfreleng-actions//.github/harden-runner/bots/code_monkey.txt@92d676d006ece545f46a3ce022d13c5da01e36a7'  # v0.23.3
     steps:
       # The select job resolved the operator's egress mode
       # (docs/DESIGN.md section 7.5). allow-list loads the organisation
