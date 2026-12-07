@@ -117,11 +117,16 @@ def select_jobs(repository: str, run_id: int) -> list[dict[str, Any]]:
     ]
 
 
-def annotations_of(repository: str, job: dict[str, Any]) -> list[dict[str, Any]]:
-    """Every annotation on the job's check run, from every page."""
+def annotations_of(
+    repository: str, job: dict[str, Any], *, role: str = "select job"
+) -> list[dict[str, Any]]:
+    """Every annotation on the job's check run, from every page.
+
+    ``role`` names the job in an error: the publisher reads author jobs.
+    """
     match = CHECK_RUN_RE.fullmatch(str(job.get("check_run_url") or ""))
     if match is None:
-        raise github.GitHubError(f"select job {job.get('id')} names no check run")
+        raise github.GitHubError(f"{role} {job.get('id')} names no check run")
     endpoint = f"repos/{repository}/check-runs/{match.group(1)}/annotations"
     try:
         reply = github.run_gh(
@@ -130,7 +135,7 @@ def annotations_of(repository: str, job: dict[str, Any]) -> list[dict[str, Any]]
     except github.GitHubError as exc:
         status = "with no HTTP status" if exc.status is None else f"(HTTP {exc.status})"
         raise github.GitHubError(
-            f"could not read the annotations of select job {job.get('id')} {status}",
+            f"could not read the annotations of {role} {job.get('id')} {status}",
             exc.status,
         ) from None
     pages = github.decode_response(reply)

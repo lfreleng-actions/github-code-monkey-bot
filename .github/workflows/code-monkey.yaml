@@ -1142,7 +1142,11 @@ jobs:
             "$NAME" "$ARTIFACT_ID" "$DIGEST"
 
   author:
-    name: 'Author (${{ matrix.key }})'
+    # The namespace binds the job to this call of the workflow: keys
+    # omit the owner, so another call in the same run can share one,
+    # and the publisher trusts the vouch of this name alone
+    # (docs/DESIGN.md section 8).
+    name: 'Author (${{ matrix.key }}, ${{ needs.select.outputs.namespace }})'
     needs: 'select'
     if: needs.select.outputs.run_agent == 'true'
     runs-on: 'ubuntu-latest'
@@ -1724,6 +1728,27 @@ jobs:
           overwrite: true
           if-no-files-found: 'error'
 
+      # The upload proves the run, not the entry: every author job
+      # holds the runtime token and can upload under any name. A notice
+      # on this job's own check run, which no other job writes, names
+      # the one proposal it uploaded, and the publisher of this key
+      # accepts only the artifact vouched for here (docs/DESIGN.md
+      # sections 4.1 and 8).
+      - name: 'Vouch for proposal'
+        if: always() && steps.proposal.outcome == 'success'
+        env:
+          # yamllint disable-line rule:line-length
+          NAME: "monkey-proposal-${{ needs.select.outputs.namespace }}-${{ matrix.key }}"
+          ARTIFACT_ID: "${{ steps.proposal.outputs.artifact-id }}"
+          DIGEST: "${{ steps.proposal.outputs.artifact-digest }}"
+        run: |
+          namespace='[0-9]+-[0-9]+-[0-9a-f]{32}'
+          [[ "$NAME" =~ ^monkey-proposal-$namespace-[A-Za-z0-9_.-]+$ ]]
+          [[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]
+          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          printf '::notice title=monkey-proposal-vouch::%s %s sha256:%s\n' \
+            "$NAME" "$ARTIFACT_ID" "$DIGEST"
+
       - name: 'Preserve session output'
         if: always()
         # yamllint disable-line rule:line-length
@@ -1883,6 +1908,7 @@ jobs:
       matrix: ${{ fromJSON(needs.select.outputs.matrix) }}
     permissions:
       actions: read  # Locate the author artifact for this matrix key
+      checks: read  # Read the author job's proposal vouch
       contents: read  # Checkout trusted publisher; fetch public base commit
     steps:
       - name: 'Load egress allow-list'
@@ -2047,12 +2073,14 @@ jobs:
             --directory evidence --expect "selection.json=$SELECTION_SHA" \
             --expect "agents.md=$GUIDANCE_SHA"
 
-      # The proposal is untrusted whatever its name, and its archive is
-      # never extracted blindly: proposal_fetch.py bounds the zip size,
-      # entry count and each file before writing anything
-      # (docs/DESIGN.md section 8). A missing or refused artifact still
-      # yields a typed manifest, so the check, result, comment and
-      # report rows all happen for this issue.
+      # The proposal is untrusted whatever its name, and counts only
+      # when this key's own author job vouched for its id and digest.
+      # Its archive is never extracted blindly: proposal_fetch.py checks
+      # the digest and bounds the zip size, entry count and each file
+      # before writing anything (docs/DESIGN.md section 8). A missing,
+      # unvouched or refused artifact still yields a typed manifest, so
+      # the check, result, comment and report rows all happen for this
+      # issue.
       - name: 'Fetch and accept bounded proposal'
         id: fetch
         env:
@@ -2061,6 +2089,8 @@ jobs:
           RUN_ID: "${{ github.run_id }}"
           # yamllint disable-line rule:line-length
           NAME: "monkey-proposal-${{ needs.select.outputs.namespace }}-${{ matrix.key }}"
+          KEY: "${{ matrix.key }}"
+          NAMESPACE: "${{ needs.select.outputs.namespace }}"
           TARGET: "${{ matrix.repository }}"
           ISSUE: "${{ matrix.number }}"
           BASE_SHA: "${{ matrix.base_sha }}"
@@ -2070,7 +2100,8 @@ jobs:
           status=0
           python3 monkey-assets/scripts/proposal_fetch.py \
             --repository "$REPOSITORY" --run-id "$RUN_ID" --name "$NAME" \
-            --output accepted >> "$GITHUB_OUTPUT" || status=$?
+            --key "$KEY" --namespace "$NAMESPACE" --output accepted \
+            >> "$GITHUB_OUTPUT" || status=$?
           case "$status" in
             0) exit 0 ;;
             3) reason='the author job produced no proposal artifact' ;;

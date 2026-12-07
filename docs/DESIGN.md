@@ -182,10 +182,15 @@ marker should stay rare, and each use should say why.
 The runtime token can upload artifacts to its run, so an artifact's
 name, producer run and upload digest prove the run, never the job
 that made it. A trusted job reads an artifact by an id and digest a
-trusted job vouched for, and by nothing less: within a run, the
-select job's outputs; across runs, a notice on the select job's own
-check run (§6 "Overlapping runs"). The selector disregards evidence nothing trusted
-vouches for, so it never makes selection skip work.
+job vouched for, and by nothing less: within a run, the select job's
+outputs; across runs, a notice on the select job's own check run
+(§6 "Overlapping runs"). The selector disregards evidence nothing trusted
+vouches for, so it never makes selection skip work. The publisher
+reads a proposal, like evidence, by the id and digest its producing
+job vouched for and by nothing less: it accepts one for a key when a
+notice on that key's own author job, in the same call of the
+workflow, names it (§8 step 1), so one entry's session cannot supply
+the proposal another entry's issue, branch and grants publish.
 
 ### 4.2 What the design trusts the caller with
 
@@ -1207,20 +1212,36 @@ author matrix, that runs even when some author entries failed
 (`!cancelled()` and a successful selection) so each issue gets a
 verdict. Each entry holds the App key and mints tokens for its own
 repository alone. A matrix rather than one sequential job because
-GitHub exposes no per-entry outputs from a matrix job: the publisher
-for an issue finds its proposal by the artifact **name** the author
-entry used, which is acceptable because the publisher trusts nothing
-in that artifact whatever its name, and step 1 cross-checks its
-content against the verified selection.
+GitHub exposes no per-entry outputs from a matrix job, so the author
+entry vouches for its proposal instead: a notice on its own check run
+names the artifact, its id and its digest. The publisher trusts
+nothing in that artifact whatever its name, and step 2 cross-checks
+its content against the verified selection.
 
 For each selected issue:
 
-1. **Locate the proposal artifact** by name
-   (`monkey-proposal-<namespace>-<key>`). A missing artifact records
-   `author-failed` for that issue. The evidence file `selection.json`
-   comes by the select job's artifact **ID** and must match its
-   digest before anything else happens. `proposal_fetch.py` then
-   fetches the untrusted proposal through the API rather than
+1. **Locate the vouched proposal artifact.** The evidence file
+   `selection.json` comes by the select job's artifact **ID** and
+   must match its digest before anything else happens. The author
+   job's `Vouch for proposal` step, straight after its upload, prints
+   one `::notice` titled `monkey-proposal-vouch` naming the artifact
+   (`monkey-proposal-<namespace>-<key>`), its id and its digest. No
+   job holds `checks: write`, so no other job writes that job's check
+   run; any author job could upload under another entry's name, since
+   each holds the runtime token. `proposal_fetch.py` reads the run's
+   latest-attempt jobs and takes annotations from this key's author
+   jobs alone, those named `Author (<key>, <namespace>)` or
+   `<caller> / Author (<key>, <namespace>)`. Keys omit the owner, so
+   two calls of the workflow in one run can share a key; the select
+   job's namespace in the name binds the job to this call, and no
+   job can rename itself. It accepts the proposal when one
+   well-formed vouch among them, and no second, names the artifact;
+   when the run lists one live artifact of that name, and no second,
+   with the vouched id and a `digest` equal to the vouched one; and
+   when the downloaded zip hashes to it before extraction. A missing
+   artifact records `author-failed` for that issue; so does any
+   failed vouch or digest check, named in the reason the fetch logs.
+   The fetch goes through the API rather than
    `download-artifact`, which would extract it before any size
    check: it refuses a zip larger than the sum of the file caps,
    streams it to disk under that limit, retrying a download that
@@ -2518,7 +2539,8 @@ and the schedule cannot race to post twice.
 
 `<ns>` is the select job's namespace and `<key>` the issue key.
 Trusted evidence downloads use the producer's artifact ID; the
-proposal download uses the name (§8). Names that append the run
+proposal download uses the id and digest its own author job vouched
+for in a check run notice (§8 step 1). Names that append the run
 attempt let a rerun of the publish job alone avoid immutable-name
 conflicts while producer artifacts survive.
 
@@ -2541,6 +2563,7 @@ conflicts while producer artifacts survive.
 | Model PAT expired | Every agent fails at start | Prefix guard cannot detect; rotation owner (§10.2) |
 | Runaway spend | Long sessions in parallel | `max_runtime_minutes` × `max_concurrent_agents` bounds wall-clock; usage report per run |
 | Bundle forged by agent | Publisher replays attacker commits | Provenance by artifact ID; policy checks; per-repo token; human review |
+| Proposal uploaded by one author entry under another's name | Published under the other entry's issue, branch and grants | The publisher accepts the id and digest the key's own author job vouched for in a notice on its check run, and nothing else; a proposal it refuses records `author-failed` (§8 step 1) |
 | Selection evidence forged by an author job | A later run skips work it should do | Evidence counts when a select job vouches for it in a notice on its own check run; the check disregards anything else with a warning (§6 "Overlapping runs") |
 | Bot commits fail DCO check | PR blocked | Trailer matches the API author identity (§5); rollout step 2 confirms against DCOAPP |
 | Copilot ignores the App's review request | No review arrives | The review token asks instead (§10.4); without it, or when it lapses, the read-back of the issue's events shows the refusal, recorded as a warning, a `::warning` annotation on the run, the credential's name in the log and `pending (not requested)` (§8 steps 10–11) |
@@ -2604,7 +2627,7 @@ scripts/bot_evidence.py                  evidence digest verification (shared)
 scripts/artifact_fetch.py                bounded artifact extraction (shared)
 scripts/preflight.py                     pre-flight gate (shared)
 scripts/ledger.py                        run ledger (shared, unused here)
-scripts/proposal_fetch.py                proposal cap table over artifact_fetch
+scripts/proposal_fetch.py                vouched, bounded proposal fetch (§8)
 scripts/proposal_policy.py               the rules a proposal must pass
 scripts/message_trailers.py              trailer lines kept out of the body
 scripts/message_check.py                 those message rules, run by a session
@@ -3054,7 +3077,11 @@ after selection ran no agent, and the workflow writes `"outcome":
 "abstain"` with the reason and `"superseded": true` instead (§20.2).
 That stand-down alone sets `superseded`: the bundle step deletes the
 field from a manifest the agent wrote, and the check honours it on a
-revision's abstention alone.
+revision's abstention alone. The publisher reads the manifest from
+the proposal artifact whose id and digest the entry's own author job
+vouched for (§8 step 1), and from nowhere else; one the publisher
+writes itself, for a missing or refused proposal, says
+`author-failed`.
 
 ```json
 {
@@ -3326,7 +3353,7 @@ select_issues.py --org ORG --output-dir DIR --mode MODE --model ID
 bot_evidence.py verify --directory DIR --expect selection.json=HEX
     --expect agents.md=HEX [--limit-bytes N]
 proposal_fetch.py --repository O/R --run-id ID --name ARTIFACT
-    --output ACCEPTED
+    --key KEY --namespace NAMESPACE --output ACCEPTED
 
 publish.py check --selection PATH --key KEY --proposal-dir DIR
     --workdir DIR --coauthors PATH --output check.json
