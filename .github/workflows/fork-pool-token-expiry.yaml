@@ -49,7 +49,7 @@ jobs:
         uses: lfreleng-actions/harden-runner-block-action@65ff87957e1cac2de3203a85dbb07c31810321cb  # v0.16.4
         with:
           # yamllint disable-line rule:line-length
-          config: '@6e6cab073a93c0d58e4e8846d44e1cbddbac975b'  # v0.21.0
+          config: '@92d676d006ece545f46a3ce022d13c5da01e36a7'  # v0.23.3
           allow_list_summary: 'false'
 
       - name: 'Harden runner'
@@ -89,7 +89,7 @@ jobs:
         uses: lfreleng-actions/harden-runner-block-action@65ff87957e1cac2de3203a85dbb07c31810321cb  # v0.16.4
         with:
           # yamllint disable-line rule:line-length
-          config: '@6e6cab073a93c0d58e4e8846d44e1cbddbac975b'  # v0.21.0
+          config: '@92d676d006ece545f46a3ce022d13c5da01e36a7'  # v0.23.3
           allow_list_summary: 'false'
 
       - name: 'Harden runner'
@@ -143,7 +143,7 @@ jobs:
         uses: lfreleng-actions/harden-runner-block-action@65ff87957e1cac2de3203a85dbb07c31810321cb  # v0.16.4
         with:
           # yamllint disable-line rule:line-length
-          config: '@6e6cab073a93c0d58e4e8846d44e1cbddbac975b'  # v0.21.0
+          config: '@92d676d006ece545f46a3ce022d13c5da01e36a7'  # v0.23.3
           allow_list_summary: 'false'
 
       - name: 'Harden runner'
