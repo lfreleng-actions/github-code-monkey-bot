@@ -1562,11 +1562,12 @@ class PublishJobContracts(ReusableWorkflowCase):
         self.assertIn("needs.select.result == 'success'", condition)
         self.assertIn("needs.select.outputs.run_agent == 'true'", condition)
         self.assertEqual(
-            publish["permissions"], {"actions": "read", "contents": "read"}
+            publish["permissions"],
+            {"actions": "read", "checks": "read", "contents": "read"},
         )
 
     def test_evidence_is_verified_before_the_proposal_is_fetched(self) -> None:
-        """Trusted bytes by ID and digest first; the proposal by name after."""
+        """Trusted bytes by ID and digest first; the vouched proposal after."""
         evidence = self.step("publish", "Fetch selection evidence")
         self.assertTrue(is_action(evidence, DOWNLOAD))
         self.assert_expression(
@@ -1582,6 +1583,15 @@ class PublishJobContracts(ReusableWorkflowCase):
         script = flatten(fetch["run"])
         self.assertIn("monkey-assets/scripts/proposal_fetch.py", script)
         self.assertIn("--output accepted", script)
+        self.assertIn('--key "$KEY" --namespace "$NAMESPACE"', script)
+        self.assert_expression(fetch["env"]["KEY"], "matrix.key")
+        self.assert_expression(
+            fetch["env"]["NAMESPACE"], "needs.select.outputs.namespace"
+        )
+        self.assertEqual(
+            fetch["env"]["NAME"],
+            self.step("author", "proposal")["with"]["name"],
+        )
         self.assertIn(
             "3) reason='the author job produced no proposal artifact'", script
         )
@@ -1919,7 +1929,7 @@ class PublishJobContracts(ReusableWorkflowCase):
         )
         self.assertEqual(
             self.jobs["publish"]["permissions"],
-            {"actions": "read", "contents": "read"},
+            {"actions": "read", "checks": "read", "contents": "read"},
         )
 
     def test_provenance_inputs_are_shape_checked(self) -> None:
@@ -2554,6 +2564,46 @@ class SelectAndReportContracts(ReusableWorkflowCase):
                 for scope, level in needed.items():
                     self.assertEqual(granted.get(scope), level, f"{path.name}:{job}")
         self.assertGreaterEqual(callers, 3)
+
+    def test_author_job_vouches_for_its_proposal(self) -> None:
+        """Only a notice on the key's own author job vouches (DESIGN.md 8).
+
+        Every author job holds the runtime token and can upload a
+        proposal under another entry's name, so the publisher of a key
+        trusts an artifact only when that key's author job names its
+        id and digest on its own check run, right after the upload.
+        """
+        vouch = self.step("author", "Vouch for proposal")
+        self.assertEqual(
+            self.position("author", "proposal") + 1,
+            self.position("author", "Vouch for proposal"),
+        )
+        self.assertEqual(
+            unwrap(str(vouch["if"])),
+            "always() && steps.proposal.outcome == 'success'",
+        )
+        env = cast(dict[str, Any], vouch["env"])
+        self.assert_expression(env["ARTIFACT_ID"], "steps.proposal.outputs.artifact-id")
+        self.assert_expression(env["DIGEST"], "steps.proposal.outputs.artifact-digest")
+        upload = cast(dict[str, Any], self.step("author", "proposal")["with"])
+        self.assertEqual(env["NAME"], upload["name"])
+        run = flatten(vouch["run"])
+        self.assertIn(
+            "printf '::notice title=monkey-proposal-vouch::%s %s sha256:%s\\n'", run
+        )
+        self.assertIn("namespace='[0-9]+-[0-9]+-[0-9a-f]{32}'", run)
+        self.assertIn(
+            '[[ "$NAME" =~ ^monkey-proposal-$namespace-[A-Za-z0-9_.-]+$ ]]', run
+        )
+        self.assertIn('[[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]', run)
+        self.assertIn('[[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]', run)
+        self.assertNotIn("continue-on-error", vouch)
+        # Keys omit the owner; the namespace names this call's job alone.
+        self.assertEqual(
+            self.jobs["author"]["name"],
+            "Author (${{ matrix.key }}, ${{ needs.select.outputs.namespace }})",
+        )
+        self.assertEqual(self.jobs["publish"]["permissions"]["checks"], "read")
 
     def test_select_resolves_fork_organisations(self) -> None:
         """Selection carries the committed fork mapping into every entry."""
