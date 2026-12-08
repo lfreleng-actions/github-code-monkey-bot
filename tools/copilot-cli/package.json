@@ -4,7 +4,7 @@
   "description": "Pins the Copilot CLI and aislop a bot workflow installs with npm ci",
   "license": "Apache-2.0",
   "dependencies": {
-    "@github/copilot": "1.0.114",
+    "@github/copilot": "1.0.117",
     "aislop": "0.24.0"
   },
   "overrides": {
