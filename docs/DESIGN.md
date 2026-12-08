@@ -2297,7 +2297,7 @@ place that reads it. That job holds `permissions: {}`, checks out
 nothing and runs after the report job, so no agent output, script
 from a target or publish step runs beside it; the publish job, which
 records the nomination, holds no new credential. The
-`antagonistic-notice` job that follows a failed request never sees
+`antagonistic-notice` job that follows each request never sees
 this token: it mints the App's own pull requests: write token for
 one repository at a time (§20.5).
 `tests/test_workflow.py` pins that reach. Without the secret the
@@ -2510,10 +2510,10 @@ and the schedule cannot race to post twice.
   push whose pull request moved while it waited (§20.3).
 - The `antagonistic-notice` job locks on the pull request it reports
   (`code-monkey-notice-<repository>-pull-<n>`), with
-  `cancel-in-progress: false` and `queue: max`, so two runs whose
-  requests for one pull request both failed post one notice for its
-  head: the later leg reads the earlier notice and posts nothing
-  (§20.5).
+  `cancel-in-progress: false` and `queue: max`, so two runs that
+  both request a review of one pull request post one notice of each
+  kind for its head: the later leg reads the earlier notice and posts
+  nothing (§20.5).
 - `testing.yaml` keys pull request runs on the ref, so a newer push
   cancels a stale run, and gives each manual dispatch a group of its
   own.
@@ -2569,7 +2569,7 @@ conflicts while producer artifacts survive.
 | Copilot ignores the App's review request | No review arrives | The review token asks instead (§10.4); without it, or when it lapses, the read-back of the issue's events shows the refusal, recorded as a warning, a `::warning` annotation on the run, the credential's name in the log and `pending (not requested)` (§8 steps 10–11) |
 | Transient GitHub `5xx` during the review wait | None beyond a later poll | The wait repeats the read at the next poll within the same deadline (§8 step 11); one line in `result.json` `warnings` counts the retries and names the last error. A wait spent on them is `pending` and the checks `unknown`, never clean or passing |
 | Review never arrives within the wait | Verdict `pending` | Reported as pending, never clean; a maintainer requests one by hand |
-| The request for an antagonistic review fails (a rate limit, an outage) | No review bot run starts; the issue comment already says the workflow asked for the review | The step tries a dispatch GitHub refused (HTTP 4xx) on up to four passes over 315 seconds (§20.5); a nominee that never goes is an error annotation, appears in the job's `failed` output as kind `failed` and turns the run red; the `antagonistic-notice` job then comments on that pull request, once per head and kind, while its head is still the one the request was for (§20.5). Any other failure may have started a run, so the step never sends it again: an error annotation, an `uncertain` summary line, an entry of kind `uncertain` whose notice says the request may not have arrived, and a red run |
+| The request for an antagonistic review fails (a rate limit, an outage) | No review bot run starts; the issue comment already says the workflow asked for the review | The step tries a dispatch GitHub refused (HTTP 4xx) on up to four passes over 315 seconds (§20.5); a nominee that never goes is an error annotation, appears in the job's `notices` output as kind `failed` and turns the run red; the `antagonistic-notice` job then comments on that pull request, once per head and kind, while its head is still the one the request was for (§20.5). Any other failure may have started a run, so the step never sends it again: an error annotation, an `uncertain` summary line, an entry of kind `uncertain` whose notice says the request may not have arrived, and a red run |
 | A check fails at harden-runner's egress agent (a transient resolver failure, the agent reverting at job start) | The run fails before the job's own steps, saying nothing of the change | Classified `infrastructure` from its failure-level annotation (§8 step 11): no revision round, no withheld nomination, reported apart as needing a re-run; a repository that fakes the wording can at most make its own failure spend nothing (§20.1) |
 | A status service (pre-commit.ci) queues for hours and never reports | A pending status holds the head unsettled: the wait runs out and the scan reads `checks still running` round after round | A listed context pending past `stale_status_minutes` is stale (§13.1): not waited for, not failing, named in the record, the comment and the report; the next round runs the hooks itself |
 | A session misreads its own failing hook run (a pipeline's status taken for the hook's, a hook that always fails on the runner hiding one that newly fails) | Proposal publishes on hooks that did not pass; the exit code shows in the collapsed provenance table alone | The prompts say how to take a check's exit status, read a failure whole and exclude a hook the runner cannot run by id (§7.3). A `proposed` manifest whose last hook run did not exit 0 stays `proposed`, gains a line after the provenance block (§8 step 9) and a `warnings` line in `check.json` and `result.json`, which the report shows (§18.2, §18.3) |
@@ -2652,7 +2652,7 @@ scripts/merge_state.py                   whether a pull request can merge
 scripts/proposal_report.py               merge results into the report
 scripts/report_outputs.py                the run's pull request links (§18.6)
 scripts/continuation.py                  which rounds continue (§20.6)
-scripts/request_notice.py                a failed review request's notice (§20.5)
+scripts/request_notice.py                a review request's notice (§20.5)
 scripts/review_verdict.py                classify a Copilot review (§8 step 11)
 scripts/review_sections.py               its suppressed and unchanged-code counts
 scripts/review_text.py                   what one line of it the classifier reads
@@ -3370,10 +3370,10 @@ publish.py respond --result result.json --check check.json
     --output result.json
 antagonistic_request.py --result result.json --output result.json
     --switch true|false [--repository O/R]
-request_notice.py --repository O/R --number N --kind failed|uncertain
-    --head SHA --bot-slug SLUG
+request_notice.py --repository O/R --number N
+    --kind requested|failed|uncertain --head SHA --bot-slug SLUG
     --run-id RUN_ID --run-url URL --review-repository O/R
-    --branches JSON [--summary FILE]
+    [--review-run-url URL] --branches JSON [--summary FILE]
 publish.py report --results DIR --output-md PATH --output-json PATH
     [--org ORG --github-output PATH] [--unreviewed-heads PATH]
 merge_state.py --result result.json --check check.json
@@ -3456,18 +3456,22 @@ the `continue_pull_requests` output, the caller's `continue` job's
 input, are the two exceptions; §20.5 and §20.6 bound them. Beside
 the first, the report's `antagonistic_heads` output, which is not a
 workflow output, maps each nominee to the published head its clean
-review covered, so a notice of a failed request names that head.
+review covered, so each request's notice names that head.
 
 The antagonistic job also sets two job outputs that are not workflow
-outputs. `failed` is `{"include": [...]}`, one entry per nominee whose
-review request did not certainly go, each with `pull`
-(`owner/repo#N`), `repository`, `repo_name`, `number`, `kind` and
-`head`, the nominee's entry in `antagonistic_heads`; `failed_count`
-is its length, as a string. `kind` is `failed` for a nominee GitHub
-refused on every pass and `uncertain` for one whose single dispatch
-failed without an answer saying GitHub refused it. The step builds
-both from the nominees it has already validated, and both are empty
-when the job did not run or had no token (§20.5).
+outputs. `notices` is `{"include": [...]}`, one entry per nominee,
+each with `pull` (`owner/repo#N`), `repository`, `repo_name`,
+`number`, `kind`, `head`, the nominee's entry in
+`antagonistic_heads`, and `review_run_url`; `notice_count` is its
+length, as a string. `kind` is `requested` for a nominee dispatched,
+`failed` for one GitHub refused on every pass and `uncertain` for one
+whose single dispatch failed without an answer saying GitHub refused
+it. `review_run_url` is the review bot's run a `requested` dispatch
+started, `https://github.com/<antagonistic_repository>/actions/runs/<n>`,
+or empty when `gh` printed none, and always empty for the other two
+kinds. The step builds both from the nominees it has already
+validated, and both are empty when the job did not run or had no
+token (§20.5).
 
 ## 19. Activity Log and Blockers
 
@@ -4480,22 +4484,34 @@ again could start a second review run, so the step never does: it
 becomes an error annotation and an `uncertain` line in the summary.
 A refusal the step will try again is a notice naming
 the pull request and the pass; a nominee refused on every pass is an
-error annotation. The `requested` output, the nominees dispatched,
-feeds `antagonistic_pull_requests` (§18.6); the `failed` output lists
-the refused ones as kind `failed` and the uncertain ones as kind
-`uncertain`, each with its published head, and once the step has
-written both and the summary it fails when any nominee failed or
-stays uncertain, so the run goes red.
+error annotation. On a dispatch that goes, `gh workflow run` prints
+the URL of the run it started; the step takes the first
+`https://github.com/<owner>/<repo>/actions/runs/<n>` in that answer
+whose `<owner>/<repo>` is `antagonistic_repository`, compared
+without ASCII case as GitHub compares the names, and records it
+rebuilt from `antagonistic_repository` and the run number, so no
+other part of the answer goes on. With no such URL it records an
+empty one, and the request still counts. The `requested` output, the
+nominees dispatched, feeds `antagonistic_pull_requests` (§18.6); the
+`notices` output lists them as kind `requested`, each with its
+review run URL, the refused ones as kind `failed` and the uncertain
+ones as kind `uncertain`, each with its published head, and once the
+step has written every output and the summary it fails when any
+nominee failed or stays uncertain, so the run goes red.
 
-A red run tells nobody reading the pull request, so the
-`antagonistic-notice` job, which runs when `failed_count` is
-neither empty nor `0`, comments on each pull request in `failed`,
-one matrix entry each. The failed list comes from a job that reads no
-artifact, but results are not authenticated (§18.4), so before any
-token exists an offline step checks the entry: `repository` must be
-`org/repo_name` with a plain name, `number` a positive integer,
-`kind` `failed` or `uncertain` and `head` a commit SHA. It then
-binds the entry to the select job's matrix. A revision entry
+Neither a request nor a red run shows on the pull request, so the
+`antagonistic-notice` job, `Report review requests`, which runs when
+`notice_count` is neither empty nor `0`, comments on each pull
+request in `notices`, one matrix entry each: one extra comment per
+round that requests a review. The notice list comes from a job that
+reads no artifact, but results are not authenticated (§18.4), so
+before any token exists an offline step checks the entry:
+`repository` must be `org/repo_name` with a plain name, `number` a
+positive integer, `kind` `requested`, `failed` or `uncertain`, `head`
+a commit SHA, and `review_run_url` empty or, on a `requested` entry
+alone, the whole of
+`https://github.com/<antagonistic_repository>/actions/runs/<n>`.
+It then binds the entry to the select job's matrix. A revision entry
 in that repository with that `pull_number` binds it, and its branch;
 failing one, the branches of the repository's issue entries, whose
 `pull_number` is `0` because their pull request opens this run, bound
@@ -4504,23 +4520,28 @@ the branch it may be on; with neither, or a branch not of the form
 checks out the pinned assets, mints an App token with pull requests:
 write and metadata: read on that one repository, passes the identity
 pre-flight (§10.1) and runs `scripts/request_notice.py` with those
-branches, the kind and the head. The script posts when the pull
+branches, the kind, the head and the review run URL, which the
+script checks the same way. The script posts when the pull
 request is open, the App opened it, its head branch is one of them,
 its head is still the published head the request was for, and the
 App has posted no notice of that kind for that head, and not
 otherwise; a notice counts when the App wrote it and it ends with the
 marker `<!-- code-monkey-notice antagonistic-request kind=<kind>
 head=<sha> run=<run id> -->`. A head that moved belongs to a later
-round, which makes its own request: a notice naming it would claim a
-request nobody made for it failed, and its marker would hide that
+round, which makes its own request: a notice naming it would
+describe a request nobody made for it, and its marker would hide that
 round's own notice, so the script posts nothing. Two named runs, or
 a scan and a named run, hold different
 workflow locks (§11) and can reach the job for one pull request
 together; the job's concurrency
 group per pull request, never cancelled and with `queue: max`, makes
 the later leg wait, find the earlier notice for that head and post
-nothing. The comment names
-the head and links the run. A `failed` notice says the request did
+nothing. A `requested` notice says the workflow requested an
+antagonistic review of the head from the review bot and links the
+review run, or, with no URL, names `antagonistic_repository`'s
+Actions tab and `code-review-antagonistic.yaml`; it asks nothing of
+the reader. A `failed` or `uncertain` notice names the head and links
+this run. A `failed` notice says the request did
 not reach the review bot and how to ask again: dispatch
 `code-review-antagonistic.yaml` in `antagonistic_repository` naming
 the pull request. An `uncertain` notice says the request may not have

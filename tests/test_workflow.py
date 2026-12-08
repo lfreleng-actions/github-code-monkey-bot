@@ -3621,7 +3621,6 @@ class AntagonisticRequestContracts(ReusableWorkflowCase):
         self.assertEqual(step["env"]["RETRY_DELAYS"], "15 60 240")
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "needs jq")
-    @unittest.expectedFailure
     def test_a_dispatch_that_fails_once_goes_on_the_next_pass(self) -> None:
         """A failure is a notice; the second pass requests it and the step passes."""
         run = self.dispatch(
@@ -3643,7 +3642,6 @@ class AntagonisticRequestContracts(ReusableWorkflowCase):
         self.assertNotIn("::error::", run.stdout)
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "needs jq")
-    @unittest.expectedFailure
     def test_a_nominee_that_never_goes_fails_the_step(self) -> None:
         """Four passes, three waits, then an error, every output and a red step."""
         run = self.dispatch(["lfreleng-actions/a#1"], fail="a#1", delays="15 60 240")
@@ -3662,7 +3660,6 @@ class AntagonisticRequestContracts(ReusableWorkflowCase):
         self.assertIn("failed: lfreleng-actions/a#1", run.summary)
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "needs jq")
-    @unittest.expectedFailure
     def test_one_failing_nominee_of_three(self) -> None:
         """Two requested on the first pass; the third alone is retried, then failed."""
         pulls = [
@@ -3692,7 +3689,6 @@ class AntagonisticRequestContracts(ReusableWorkflowCase):
         self.assertIn("failed: lfreleng-actions/b.c#2", run.summary)
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "needs jq")
-    @unittest.expectedFailure
     def test_the_waits_come_from_retry_delays(self) -> None:
         """Each later pass waits the next value, once, whatever the nominees."""
         pulls = ["lfreleng-actions/a#1", "lfreleng-actions/a#2"]
@@ -3707,7 +3703,6 @@ class AntagonisticRequestContracts(ReusableWorkflowCase):
                 self.assertEqual(run.calls, [])
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "needs jq")
-    @unittest.expectedFailure
     def test_the_loop_ends_when_nothing_is_left(self) -> None:
         """A first pass that requests everything waits for nothing."""
         pulls = ["lfreleng-actions/a#1", "lfreleng-actions/b#2"]
@@ -3718,7 +3713,6 @@ class AntagonisticRequestContracts(ReusableWorkflowCase):
         self.assertEqual(step_outputs(run.output)["notice_count"], "2")
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "needs jq")
-    @unittest.expectedFailure
     def test_a_failure_github_did_not_refuse_is_never_sent_again(self) -> None:
         """A lost response or a server error may have started a run.
 
@@ -3753,7 +3747,6 @@ class AntagonisticRequestContracts(ReusableWorkflowCase):
                 self.assertIn("uncertain: lfreleng-actions/b#2", run.summary)
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "needs jq")
-    @unittest.expectedFailure
     def test_every_kind_is_in_notices_with_its_head(self) -> None:
         """A requested, a refused and an uncertain nominee each get an entry."""
         pulls = ["lfreleng-actions/a#1", "lfreleng-actions/b#2", "lfreleng-actions/c#3"]
@@ -3773,7 +3766,6 @@ class AntagonisticRequestContracts(ReusableWorkflowCase):
         )
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "needs jq")
-    @unittest.expectedFailure
     def test_a_request_records_the_review_run_gh_printed(self) -> None:
         """The first run URL of the review repository, rebuilt; nothing else.
 
@@ -3884,7 +3876,6 @@ class AntagonisticNoticeContracts(ReusableWorkflowCase):
         """Each notice job step by its id, or its name where it has none."""
         return [str(s.get("id") or s.get("name")) for s in self.steps(self.JOB)]
 
-    @unittest.expectedFailure
     def test_job_follows_every_request(self) -> None:
         """Named, after select and the request, whenever a nominee has a notice."""
         job = self.jobs[self.JOB]
@@ -3935,7 +3926,6 @@ class AntagonisticNoticeContracts(ReusableWorkflowCase):
         self.assertIs(concurrency["cancel-in-progress"], False)
         self.assertEqual(concurrency["queue"], "max")
 
-    @unittest.expectedFailure
     def test_offline_check_reads_the_selection_before_the_mint(self) -> None:
         """The check holds no token and reads the select job's matrix."""
         check = self.step(self.JOB, "nominee")
@@ -4011,7 +4001,6 @@ class AntagonisticNoticeContracts(ReusableWorkflowCase):
             return run.returncode, run.stdout, step_outputs(output.read_text())
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "needs jq")
-    @unittest.expectedFailure
     def test_offline_check_binds_the_selected_pull_request(self) -> None:
         """A revision binds its number; a new pull request, its issue branch."""
         status, _, outputs = self.check_nominee()
@@ -4036,7 +4025,6 @@ class AntagonisticNoticeContracts(ReusableWorkflowCase):
         self.assertNotIn("branches", outputs)
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "needs jq")
-    @unittest.expectedFailure
     def test_offline_check_refuses_what_the_selection_does_not_name(self) -> None:
         """Another owner, a bad name or number, or an unselected repository.
 
@@ -4112,7 +4100,6 @@ class AntagonisticNoticeContracts(ReusableWorkflowCase):
             flatten(identity["run"]),
         )
 
-    @unittest.expectedFailure
     def test_token_reaches_the_notice_step_alone(self) -> None:
         """The notice step holds the token; no step sees the dispatch token."""
         job = self.jobs[self.JOB]

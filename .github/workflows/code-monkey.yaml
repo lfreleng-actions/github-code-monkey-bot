@@ -2707,10 +2707,9 @@ jobs:
     permissions: {}
     outputs:
       requested: "${{ steps.dispatch.outputs.requested }}"
-      # The nominees no pass dispatched, or whose one dispatch may not
-      # have gone, as a matrix for the notice job.
-      failed: "${{ steps.dispatch.outputs.failed }}"
-      failed_count: "${{ steps.dispatch.outputs.failed_count }}"
+      # Every nominee, dispatched or not, as a matrix for the notice job.
+      notices: "${{ steps.dispatch.outputs.notices }}"
+      notice_count: "${{ steps.dispatch.outputs.notice_count }}"
     steps:
       - name: 'Load egress allow-list'
         if: inputs.harden_runner_egress == 'block'
@@ -2743,12 +2742,16 @@ jobs:
       # dispatches nothing. A dispatch GitHub refused (an HTTP 4xx
       # answer) is tried again on up to three later passes, one wait
       # each from RETRY_DELAYS, 315 seconds at worst; a nominee that
-      # never goes is in `failed` as kind `failed`. Any other failure
+      # never goes is in `notices` as kind `failed`. Any other failure
       # may have started a run, so it is never sent again: it is an
-      # error and an `uncertain` summary line, and in `failed` as kind
-      # `uncertain`. Each entry names its published head, for the notice
-      # job. Either fails the step once every output and the summary
-      # are written.
+      # error and an `uncertain` summary line, and in `notices` as kind
+      # `uncertain`. Either fails the step once every output and the
+      # summary are written. A nominee dispatched is in `notices` as
+      # kind `requested`, with the review bot's run URL when gh printed
+      # one: the first run URL of REPOSITORY in its answer, rebuilt from
+      # REPOSITORY and the run number, so nothing else of the answer
+      # goes on. Each entry names its published head, for the notice
+      # job.
       - name: 'Dispatch antagonistic reviews'
         id: dispatch
         env:
@@ -2820,6 +2823,20 @@ jobs:
           requested=()
           failed=()
           uncertain=()
+          declare -A review_runs=()
+          link='https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)'
+          link+='/actions/runs/([1-9][0-9]*)([^A-Za-z0-9_]|$)'
+          review_run() {
+            local rest=$1
+            while [[ "$rest" =~ $link ]]; do
+              if [ "${BASH_REMATCH[1],,}" = "${REPOSITORY,,}" ]; then
+                printf 'https://github.com/%s/actions/runs/%s' \
+                  "$REPOSITORY" "${BASH_REMATCH[2]}"
+                return
+              fi
+              rest=${rest#*"${BASH_REMATCH[0]}"}
+            done
+          }
           if [ -z "$GH_TOKEN" ]; then
             echo '::warning::antagonistic_dispatch_token is not set;' \
               'no antagonistic review requested'
@@ -2845,6 +2862,7 @@ jobs:
               [ -z "$answer" ] || printf '%s\n' "$answer"
               if [ "$status" -eq 0 ]; then
                 requested+=("$pull")
+                review_runs[$pull]=$(review_run "$answer")
               elif ! [[ "$answer" =~ HTTP\ 4[0-9][0-9]: ]]; then
                 echo "::error::Antagonistic review request for $pull got" \
                   "no answer saying GitHub refused it; it may have started" \
@@ -2873,6 +2891,9 @@ jobs:
           echo "requested=$json" >> "$GITHUB_OUTPUT"
           shape='^(?<repository>[^/]+/(?<repo_name>[^#]+))#(?<number>[0-9]+)$'
           kinds=$(
+            for pull in "${requested[@]}"; do
+              printf 'requested %s %s\n' "$pull" "${review_runs[$pull]}"
+            done
             for pull in "${failed[@]}"; do printf 'failed %s\n' "$pull"; done
             for pull in "${uncertain[@]}"; do
               printf 'uncertain %s\n' "$pull"
@@ -2880,37 +2901,39 @@ jobs:
           )
           matrix=$(jq -cRn --arg shape "$shape" --argjson heads "$heads" '
               {include: [inputs | select(. != "")
-                | split(" ") as [$kind, $pull]
+                | split(" ") as [$kind, $pull, $url]
                 | $pull | capture($shape) as $m
                 | {pull: $pull, repository: $m.repository,
                    repo_name: $m.repo_name, number: ($m.number | tonumber),
-                   kind: $kind, head: $heads[$pull]}]}' <<< "$kinds")
-          echo "failed=$matrix" >> "$GITHUB_OUTPUT"
-          count=$(( ${#failed[@]} + ${#uncertain[@]} ))
-          echo "failed_count=$count" >> "$GITHUB_OUTPUT"
+                   kind: $kind, head: $heads[$pull],
+                   review_run_url: ($url // "")}]}' <<< "$kinds")
+          echo "notices=$matrix" >> "$GITHUB_OUTPUT"
+          count=$(( ${#requested[@]} + ${#failed[@]} + ${#uncertain[@]} ))
+          echo "notice_count=$count" >> "$GITHUB_OUTPUT"
           if [ "${#failed[@]}" -gt 0 ] || [ "${#uncertain[@]}" -gt 0 ]; then
             exit 1
           fi
 
-  # Comments on each pull request whose antagonistic review request
-  # never went, or may not have, so its author learns it may hold no
-  # review (docs/DESIGN.md section 20.5). The job never sees the
-  # dispatch token. The failed list comes from a job that read no
+  # Comments on each pull request whose antagonistic review this run
+  # requested, saying where the review bot's run is, or that the
+  # request never went, or may not have, so its author learns it may
+  # hold no review (docs/DESIGN.md section 20.5). The job never sees
+  # the dispatch token. The notice list comes from a job that read no
   # artifact, but each entry is still checked offline against this
   # run's selection before a token for its repository is minted; the
   # script then posts only on an open pull request the App wrote, on a
   # branch the selection names, still at the head the request was for,
   # once per head and kind.
   antagonistic-notice:
-    name: 'Report failed review requests'
+    name: 'Report review requests'
     needs: [select, antagonistic]
     if: >-
-      !cancelled() && needs.antagonistic.outputs.failed_count != '' &&
-      needs.antagonistic.outputs.failed_count != '0'
+      !cancelled() && needs.antagonistic.outputs.notice_count != '' &&
+      needs.antagonistic.outputs.notice_count != '0'
     runs-on: 'ubuntu-latest'
     # One notice job at a time per pull request, across runs: two named
     # runs, or a scan and a named run, hold different workflow locks, so
-    # both can fail a request for one pull request and reach this job
+    # both can request a review of one pull request and reach this job
     # together. The script reads
     # the comments before it posts, so a later job waits in the queue,
     # finds the earlier notice for that head and posts nothing.
@@ -2925,7 +2948,7 @@ jobs:
       contents: read  # Checkout trusted assets
     strategy:
       fail-fast: false
-      matrix: "${{ fromJSON(needs.antagonistic.outputs.failed) }}"
+      matrix: "${{ fromJSON(needs.antagonistic.outputs.notices) }}"
     steps:
       - name: 'Load egress allow-list'
         if: inputs.harden_runner_egress == 'block'
@@ -2957,8 +2980,10 @@ jobs:
       # repository (pull_number 0, the pull request opened this run)
       # binds only its branch. The selected branches go to the script,
       # which posts only on a pull request whose head is one of them.
-      # The kind and the head the notice names must be well formed.
-      # The error names no value, so a crafted one cannot add a command.
+      # The kind and the head the notice names must be well formed, and
+      # a review run URL empty or a run of antagonistic_repository, on a
+      # requested notice alone. The error names no value, so a crafted
+      # one cannot add a command.
       - name: 'Check the nominee offline'
         id: nominee
         env:
@@ -2968,12 +2993,14 @@ jobs:
           NUMBER: "${{ matrix.number }}"
           KIND: "${{ matrix.kind }}"
           HEAD: "${{ matrix.head }}"
+          REVIEW_RUN_URL: "${{ matrix.review_run_url }}"
+          REVIEW_REPOSITORY: "${{ inputs.antagonistic_repository }}"
           SELECTED: "${{ needs.select.outputs.matrix }}"
         run: |
           set -euo pipefail
           export LC_ALL=C
           refuse() {
-            echo "::error::The failed nominee is not a pull request this" \
+            echo "::error::The nominee is not a pull request this" \
               "run selected; no notice"
             exit 1
           }
@@ -2981,8 +3008,15 @@ jobs:
           [[ "$REPO_NAME" != '.' && "$REPO_NAME" != '..' ]] || refuse
           [[ "$REPOSITORY" == "$ORG/$REPO_NAME" ]] || refuse
           [[ "$NUMBER" =~ ^[1-9][0-9]*$ ]] || refuse
-          [[ "$KIND" == 'failed' || "$KIND" == 'uncertain' ]] || refuse
+          [[ "$KIND" == 'failed' || "$KIND" == 'uncertain' ||
+            "$KIND" == 'requested' ]] || refuse
           [[ "$HEAD" =~ ^[0-9a-f]{40}$ ]] || refuse
+          if [ -n "$REVIEW_RUN_URL" ]; then
+            [ "$KIND" == 'requested' ] || refuse
+            runs="https://github.com/$REVIEW_REPOSITORY/actions/runs/"
+            [[ "$REVIEW_RUN_URL" == "$runs"* ]] || refuse
+            [[ "${REVIEW_RUN_URL#"$runs"}" =~ ^[1-9][0-9]*$ ]] || refuse
+          fi
           branches=$(jq -ce --arg repository "$REPOSITORY" \
             --argjson number "$NUMBER" '
               [.include[]? | select(.repository == $repository)] as $in
@@ -3023,7 +3057,7 @@ jobs:
           python3 monkey-assets/scripts/preflight.py identity \
             --config monkey-assets/config/bot.json --minted-slug "$MINTED_SLUG"
 
-      - name: 'Post the failed request notice'
+      - name: 'Post the request notice'
         id: notice
         env:
           GH_TOKEN: "${{ steps.notice-token.outputs.token }}"
@@ -3036,11 +3070,13 @@ jobs:
           # yamllint disable-line rule:line-length
           RUN_URL: "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           REVIEW_REPOSITORY: "${{ inputs.antagonistic_repository }}"
+          REVIEW_RUN_URL: "${{ matrix.review_run_url }}"
           BRANCHES: "${{ steps.nominee.outputs.branches }}"
         run: |
           python3 monkey-assets/scripts/request_notice.py \
             --repository "$REPOSITORY" --number "$NUMBER" \
             --kind "$KIND" --head "$HEAD" \
             --bot-slug "$BOT_SLUG" --run-id "$RUN_ID" --run-url "$RUN_URL" \
-            --review-repository "$REVIEW_REPOSITORY" --branches "$BRANCHES" \
+            --review-repository "$REVIEW_REPOSITORY" \
+            --review-run-url "$REVIEW_RUN_URL" --branches "$BRANCHES" \
             --summary "$GITHUB_STEP_SUMMARY"

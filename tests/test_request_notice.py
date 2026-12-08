@@ -186,7 +186,6 @@ class RequestNoticeTests(unittest.TestCase):
         )
         self.assertTrue(out.startswith("posted an uncertain notice on"))
 
-    @unittest.expectedFailure
     def test_a_requested_notice_links_the_review_run(self) -> None:
         """Fixed text, the short head, the review run and the marker; no ask."""
         fake = FakeGitHub()
@@ -208,7 +207,6 @@ class RequestNoticeTests(unittest.TestCase):
         self.assertTrue(out.startswith("posted a requested notice on"))
         self.assertIn("posted a requested notice on", summary)
 
-    @unittest.expectedFailure
     def test_a_requested_notice_without_a_url_names_the_review_repository(
         self,
     ) -> None:
@@ -225,7 +223,6 @@ class RequestNoticeTests(unittest.TestCase):
             f" head={HEAD} run={RUN_ID} -->",
         )
 
-    @unittest.expectedFailure
     def test_a_requested_notice_feeds_no_revision_round(self) -> None:
         """Neither ``late_comments`` nor the revision scan reads it as work.
 
@@ -245,7 +242,6 @@ class RequestNoticeTests(unittest.TestCase):
         self.assertIsNone(history.since)
         self.assertIsNone(history.last_verdict)
 
-    @unittest.expectedFailure
     def test_one_notice_per_head_and_kind(self) -> None:
         """A notice of one kind for the head does not cover another."""
         for posted, asked, writes in (
@@ -280,7 +276,6 @@ class RequestNoticeTests(unittest.TestCase):
         status, _, _ = self.run_notice(fake)
         self.assertEqual(len(fake.writes), 1)
 
-    @unittest.expectedFailure
     def test_each_condition_alone_stops_the_write(self) -> None:
         """Closed, another author, an unselected branch or a notice: no write."""
         closed = FakeGitHub(state="closed")
@@ -308,7 +303,6 @@ class RequestNoticeTests(unittest.TestCase):
                 self.assertIn(reason, out)
                 self.assertIn(reason, summary)
 
-    @unittest.expectedFailure
     def test_requested_and_failed_notices_coexist_for_different_heads(self) -> None:
         """A requested notice for one head and a failed one for the next."""
         fake = FakeGitHub(head={"sha": OLDER, "ref": BRANCH})
@@ -332,7 +326,6 @@ class RequestNoticeTests(unittest.TestCase):
                 notice.notice_url(REPOSITORY, NUMBER, "requested", HEAD, SLUG)
             )
 
-    @unittest.expectedFailure
     def test_a_new_head_posts_again(self) -> None:
         """A notice for an earlier head does not cover the current one."""
         fake = FakeGitHub()
@@ -343,7 +336,6 @@ class RequestNoticeTests(unittest.TestCase):
         self.assertIn(f"head={HEAD}", str(fake.writes[0][2]["body"]))
         self.assertTrue(out.startswith("posted a failed notice on"))
 
-    @unittest.expectedFailure
     def test_a_marker_from_anyone_else_suppresses_nothing(self) -> None:
         """A user, another App, or this App quoting it mid-comment: still posts."""
         for name, user, body in (
