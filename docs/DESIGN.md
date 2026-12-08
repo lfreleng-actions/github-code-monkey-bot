@@ -1962,14 +1962,16 @@ prefix and adds what the run works, so the Actions list tells runs
 apart: a dispatch names its `pull_requests`, else its `issues`, as
 the form's raw text, else a `revise_only` scan, else that it named
 nothing (a run the input check refuses), and marks a Copilot Fusion
-run with its tier, `(Fusion high)`, and a dry run. GitHub
+run with its tier, `(Fusion high)`, and a dry run. A run that sets
+`inherit_run_parameters` takes its model from the pull request
+(§20.1), not the form, so its name claims no tier. GitHub
 truncates a long name, and nothing reads it back.
 
 | Input | Type | Default |
 | ----- | ---- | ------- |
 | `dry_run` | boolean | `false` |
 | `model` | choice | Claude Opus 5.5 |
-| `fusion_auto_model_select` | boolean | `false` |
+| `fusion_auto_model_select` | boolean | `true` |
 | `fusion_tier` | choice | `standard` |
 | `mode` | choice | `pull-requests` |
 | `max_pull_requests` | string | `'10'` |
@@ -2011,12 +2013,15 @@ the new-issue scan they shaped (§6, §17).
 
 `revise_only` is the form's choice and the caller passes it through.
 `fusion_auto_model_select` lets Copilot Fusion pick the model per
-task (§10.3) and overrides `model`: on, the `options` job passes
+task (§10.3) and overrides `model`. On by default, it runs a
+dispatch on Fusion at the `standard` tier unless the operator unticks
+it to choose a fixed model. On, the `options` job passes
 `fusion` as the model and `fusion_tier` (`standard`, `high` or `max`)
 as the tier; off, the caller drops the tier, the reusable workflow
 gets an empty `fusion_tier`, and every argument it receives is the one it
 received before the switch existed. The `continue` job forwards both
-inputs, so a Fusion run's rounds stay on Fusion at its tier.
+inputs, so a Fusion run's rounds stay on Fusion at its tier, and a
+fixed-model run's rounds stay on its model.
 
 A `revise_only` dispatch must leave `issues` empty, keep
 `pull-requests` mode and `revise` on; the input check refuses it
@@ -2189,7 +2194,7 @@ directly.
 
 | Display name | `--model` |
 | ------------ | --------- |
-| Claude Opus 5.5 (default) | `claude-opus-5.5` |
+| Claude Opus 5.5 (default fixed model) | `claude-opus-5.5` |
 | Claude Fable 5.2 | `claude-fable-5.2` |
 | Claude Sonnet 5.5 | `claude-sonnet-5.5` |
 | GPT-6 Astra | `gpt-6-astra` |
@@ -2210,10 +2215,13 @@ today. Move it when a second consumer appears.
 
 #### Copilot Fusion
 
-Copilot Fusion is a selectable mode, off by default:
-`fusion_auto_model_select` on the dispatch form (§9.2), or
-`model: fusion` with a `fusion_tier` from a caller of the reusable
-workflow (§9.1). The CLI then picks the model for each prompt within
+Copilot Fusion is the dispatch form's default:
+`fusion_auto_model_select` (§9.2) is on, at the `standard` tier,
+and an operator unticks it to run a fixed model from the table
+above. A caller of the reusable workflow selects it with
+`model: fusion` and a `fusion_tier` (§9.1); that workflow's own
+`model` default stays `claude-opus-5.5`. Under Fusion the CLI
+picks the model for each prompt within
 the tier: `standard`, `high` or `max`, where `high` and `max` may
 call more than one model for one prompt. The input check refuses `fusion`
 without a known tier, and a tier with any other model, before the
