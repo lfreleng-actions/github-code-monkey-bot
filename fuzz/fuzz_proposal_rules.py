@@ -17,7 +17,8 @@ documents:
   or mode changes" (DESIGN.md section 8 step 3); a refusal is a
   ``Rejection``.
 - ``compose_message``, which drives ``split_message``,
-  ``check_headline`` and ``check_body`` as the publisher does: the
+  ``check_headline`` and ``check_body`` as the publisher does: a
+  ``# Conflicts:`` block that ends the message is dropped first; the
   subject is the first line, within the limit, typed and
   capitalised, with no trailing punctuation; "The line after the
   subject must be blank"; body lines wrap at 72 unless they carry a
@@ -85,43 +86,21 @@ REVISE_ENTRY: dict[str, Any] = {
 
 # DESIGN.md section 8 step 3, restated from its text.
 INSTRUCTION_NAMES = (
-    "agents.md",
-    "claude.md",
-    "gemini.md",
-    "copilot-instructions.md",
-    "skill.md",
-    ".cursorrules",
-    ".windsurfrules",
-    ".clinerules",
-    "codeowners",
-    "reuse.toml",
-    ".gitlint",
+    *"agents.md claude.md gemini.md copilot-instructions.md skill.md".split(),
+    *".cursorrules .windsurfrules .clinerules codeowners reuse.toml .gitlint".split(),
 )
 INSTRUCTION_DIRS = (
-    ".copilot",
-    ".claude",
-    ".cursor",
-    ".agents",
-    ".windsurf",
-    ".clinerules",
-    ".gemini",
-    ".codex",
-    ".aislop",
+    *".copilot .claude .cursor .agents .windsurf".split(),
+    *".clinerules .gemini .codex .aislop".split(),
 )
 GITHUB_DIRS = ("instructions", "prompts", "agents", "skills", "copilot")
 ROOT_FILES = (
-    "security.md",
-    ".pre-commit-config.yaml",
-    ".zizmor.yml",
-    ".zizmor.yaml",
+    *"security.md .pre-commit-config.yaml .zizmor.yml .zizmor.yaml".split(),
     ".enable-sudo-and-containers",
 )
 # zizmor's discovery paths: the root or directly under .github/.
-ZIZMOR_PATHS = (
-    "zizmor.yml",
-    "zizmor.yaml",
-    ".github/zizmor.yml",
-    ".github/zizmor.yaml",
+ZIZMOR_PATHS = tuple(
+    f"{d}zizmor.{e}" for d in ("", ".github/") for e in ("yml", "yaml")
 )
 TYPES = "Fix|Feat|Chore|Docs|Style|Refactor|Perf|Test|Revert|CI|Build"
 SUBJECT = re.compile(rf"(?:{TYPES})(?:\([^()]+\))?!?: [A-Z].*")
@@ -172,10 +151,31 @@ def oracle_mode(status: str, old: str, new: str, accepted: bool) -> None:
         raise Breach(f"check_change_mode({status!r}, {old!r}, {new!r}) -> {accepted}")
 
 
+def without_conflicts(lines: list[str]) -> list[str]:
+    """The lines with the ``# Conflicts:`` block that ends them dropped.
+
+    After trailing blanks, a final run of ``#\t`` lines directly under
+    a ``# Conflicts:`` line that is not the first goes, with the blanks
+    above it; the first line always stays. Any other ``#`` line stays.
+    """
+    tail = len(lines)
+    while tail and not lines[tail - 1].strip():
+        tail -= 1
+    head = tail
+    while head and lines[head - 1].startswith("#\t"):
+        head -= 1
+    if head == tail or head < 2 or lines[head - 1].rstrip() != "# Conflicts:":
+        return lines
+    kept = lines[: head - 1]
+    while len(kept) > 1 and not kept[-1].strip():
+        kept.pop()
+    return kept
+
+
 def oracle_message(message: str, limit: int, result: tuple[str, str]) -> None:
     """An accepted message keeps every rule; its trailers name only the bot pair."""
     headline, body = result
-    lines = message.rstrip("\n").split("\n")
+    lines = without_conflicts(message.rstrip("\n").split("\n"))
     if headline != lines[0].rstrip() or len(headline) > limit:
         raise Breach(f"subject {headline!r} is not the first line within {limit}")
     if not SUBJECT.fullmatch(headline) or headline[-1] in ".;:!?,":
@@ -399,6 +399,8 @@ SEEDS: tuple[bytes, ...] = (
     ),
     seed(2, "\x08Fix: Too long a subject\n"),
     seed(2, "2fix: lower case\nno blank line"),
+    b"\x022Feat: A*\n# Conflicts:\n#\t\xb6e: y",
+    seed(2, "2Fix: Add a seed\n\nWhy.\n\n# Conflicts:\n#\tscripts/a.py\n"),
     seed(3, "ping @alice, mail a@b.com, uses actions/checkout@v4\n::error::x"),
     seed(3, "<details>\n##[group]x\n:::warning::y\n@org/team"),
     seed(3, "a\ud800b"),
