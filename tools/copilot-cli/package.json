@@ -5,7 +5,7 @@
   "license": "Apache-2.0",
   "dependencies": {
     "@github/copilot": "1.0.114",
-    "aislop": "0.23.0"
+    "aislop": "0.24.0"
   },
   "overrides": {
     "tar": "8.0.2"
