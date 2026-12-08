@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 The Linux Foundation
 
-"""The notice on a pull request whose antagonistic review request did not go (#228).
+"""The notice on a pull request whose antagonistic review was requested (#228, #287).
 
 A fake GitHub stands in for the reads and the one write: it holds the
 pull request and its comments, applies each comment the script posts,
@@ -38,6 +38,7 @@ OLDER = "b" * 40
 RUN_ID = "44741309912"
 RUN_URL = f"https://github.com/lfreleng-actions/caller/actions/runs/{RUN_ID}"
 REVIEWER = "lfreleng-actions/github-code-review-bot"
+REVIEW_RUN_URL = f"https://github.com/{REVIEWER}/actions/runs/48052510353"
 ENDPOINT = f"repos/{REPOSITORY}/issues/{NUMBER}/comments"
 PAGE = re.compile(r"[?&]page=(\d+)")
 
@@ -64,13 +65,15 @@ class FakeGitHub:
         self.lose_reply = False
 
     def comment(self, body: str, user: dict[str, str] | None = None) -> None:
-        """Add a comment someone already posted."""
+        """Add a comment someone already posted; GitHub gives an App's ``NONE``."""
         number = len(self.comments) + 1
         self.comments.append(
             {
                 "id": number,
                 "body": body,
                 "user": user or bot_user(),
+                "author_association": "NONE",
+                "created_at": f"2026-12-08T12:{number:02}:00Z",
                 "html_url": f"https://github.com/{REPOSITORY}/pull/{NUMBER}#c{number}",
             }
         )
@@ -138,7 +141,8 @@ class RequestNoticeTests(unittest.TestCase):
 
     def posted_body(self, head: str = HEAD, kind: str = "failed") -> str:
         """The ``kind`` notice for ``head`` as the script writes it."""
-        return notice.notice_body(kind, head, RUN_ID, RUN_URL, REVIEWER)
+        url = REVIEW_RUN_URL if kind == "requested" else ""
+        return notice.notice_body(kind, head, RUN_ID, RUN_URL, REVIEWER, url)
 
     def test_posts_one_notice_on_the_apps_open_pull_request(self) -> None:
         """The fixed text, the short and full head, the run, nothing else."""
@@ -182,12 +186,71 @@ class RequestNoticeTests(unittest.TestCase):
         )
         self.assertTrue(out.startswith("posted an uncertain notice on"))
 
+    def test_a_requested_notice_links_the_review_run(self) -> None:
+        """Fixed text, the short head, the review run and the marker; no ask."""
+        fake = FakeGitHub()
+        status, out, summary = self.run_notice(
+            fake, "--kind", "requested", "--review-run-url", REVIEW_RUN_URL
+        )
+        self.assertEqual(status, 0)
+        self.assertEqual(len(fake.writes), 1)
+        body = str(fake.writes[0][2]["body"])
+        self.assertEqual(
+            body,
+            "🐒 Notice from the Code Monkey workflow: requested an antagonistic"
+            f" review of head `{HEAD[:12]}` from the review bot, in"
+            f" [this review run]({REVIEW_RUN_URL}).\n\n"
+            "<!-- code-monkey-notice antagonistic-request kind=requested"
+            f" head={HEAD} run={RUN_ID} -->",
+        )
+        self.assertNotIn("dispatch", body)
+        self.assertTrue(out.startswith("posted a requested notice on"))
+        self.assertIn("posted a requested notice on", summary)
+
+    def test_a_requested_notice_without_a_url_names_the_review_repository(
+        self,
+    ) -> None:
+        """No run URL from gh: the notice says where the run is instead."""
+        fake = FakeGitHub()
+        status, _, _ = self.run_notice(fake, "--kind", "requested")
+        self.assertEqual(status, 0)
+        self.assertEqual(
+            str(fake.writes[0][2]["body"]),
+            "🐒 Notice from the Code Monkey workflow: requested an antagonistic"
+            f" review of head `{HEAD[:12]}` from the review bot; its run is in"
+            f" the Actions tab of `{REVIEWER}` (`code-review-antagonistic.yaml`)."
+            "\n\n<!-- code-monkey-notice antagonistic-request kind=requested"
+            f" head={HEAD} run={RUN_ID} -->",
+        )
+
+    def test_a_requested_notice_feeds_no_revision_round(self) -> None:
+        """Neither ``late_comments`` nor the revision scan reads it as work.
+
+        Both ask ``round_reads`` for a maintainer's comment on the pull
+        request since the last round, and the round history for the
+        bot's footers; an App's notice is neither.
+        """
+        fake = FakeGitHub()
+        self.run_notice(fake, "--kind", "requested", "--review-run-url", REVIEW_RUN_URL)
+        self.assertEqual(len(fake.comments), 1)
+        body = str(fake.comments[0]["body"])
+        self.assertIsNone(round_reads.FOOTER.search(body))
+        with patch.object(reads, "api_page", fake.api_page):
+            self.assertFalse(round_reads.newer_member_comment(REPOSITORY, NUMBER, None))
+            history = round_reads.round_history(REPOSITORY, NUMBER, BOT)
+        self.assertEqual((history.highest, history.summaries), (0, []))
+        self.assertIsNone(history.since)
+        self.assertIsNone(history.last_verdict)
+
     def test_one_notice_per_head_and_kind(self) -> None:
-        """A notice of one kind for the head does not cover the other."""
+        """A notice of one kind for the head does not cover another."""
         for posted, asked, writes in (
             ("failed", "uncertain", 1),
             ("uncertain", "failed", 1),
             ("uncertain", "uncertain", 0),
+            ("requested", "failed", 1),
+            ("failed", "requested", 1),
+            ("requested", "requested", 0),
         ):
             with self.subTest(posted=posted, asked=asked):
                 fake = FakeGitHub()
@@ -239,6 +302,29 @@ class RequestNoticeTests(unittest.TestCase):
                 self.assertTrue(out.startswith("not posted"))
                 self.assertIn(reason, out)
                 self.assertIn(reason, summary)
+
+    def test_requested_and_failed_notices_coexist_for_different_heads(self) -> None:
+        """A requested notice for one head and a failed one for the next."""
+        fake = FakeGitHub(head={"sha": OLDER, "ref": BRANCH})
+        status, _, _ = self.run_notice(
+            fake,
+            "--kind", "requested",
+            "--head", OLDER,
+            "--review-run-url", REVIEW_RUN_URL,
+        )  # fmt: skip
+        self.assertEqual(status, 0)
+        fake.pull["head"] = {"sha": HEAD, "ref": BRANCH}
+        status, out, _ = self.run_notice(fake)
+        self.assertEqual(status, 0)
+        self.assertTrue(out.startswith("posted a failed notice on"))
+        self.assertEqual(
+            [str(c["body"]) for c in fake.comments],
+            [self.posted_body(OLDER, "requested"), self.posted_body()],
+        )
+        with patch.object(reads, "api_page", fake.api_page):
+            self.assertIsNone(
+                notice.notice_url(REPOSITORY, NUMBER, "requested", HEAD, SLUG)
+            )
 
     def test_a_new_head_posts_again(self) -> None:
         """A notice for an earlier head does not cover the current one."""
@@ -308,6 +394,26 @@ class RequestNoticeTests(unittest.TestCase):
                 fake = FakeGitHub()
                 with self.assertRaises(SystemExit):
                     self.run_notice(fake, flag, value)
+                self.assertEqual(fake.writes, [])
+
+    def test_a_review_run_url_is_refused_unless_it_is_checked(self) -> None:
+        """Another repository's run, a run that is not a number, or on a failure."""
+        runs = f"https://github.com/{REVIEWER}/actions/runs"
+        for kind, url in (
+            ("requested", REVIEW_RUN_URL.replace(REVIEWER, "elsewhere/review-bot")),
+            ("requested", REVIEW_RUN_URL.replace(REVIEWER, REVIEWER.upper())),
+            ("requested", f"{runs}/abc"),
+            ("requested", f"{runs}/0"),
+            ("requested", f"{runs}/1/attempts/2"),
+            ("requested", f"{runs}/1\n<!-- x -->"),
+            ("requested", REVIEW_RUN_URL.replace("https:", "http:")),
+            ("failed", REVIEW_RUN_URL),
+            ("uncertain", REVIEW_RUN_URL),
+        ):
+            with self.subTest(kind=kind, url=url):
+                fake = FakeGitHub()
+                with self.assertRaises(SystemExit):
+                    self.run_notice(fake, "--kind", kind, "--review-run-url", url)
                 self.assertEqual(fake.writes, [])
 
 

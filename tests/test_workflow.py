@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -3242,6 +3243,20 @@ def published_head(pull: str) -> str:
     return f"{sum(map(ord, pull)):040x}"
 
 
+def notice_entry(pull: str, kind: str, review_run_url: str = "") -> dict[str, object]:
+    """The dispatch step's ``notices`` entry for ``pull`` of ``kind``."""
+    repository, _, number = pull.partition("#")
+    return {
+        "pull": pull,
+        "repository": repository,
+        "repo_name": repository.split("/")[1],
+        "number": int(number),
+        "kind": kind,
+        "head": published_head(pull),
+        "review_run_url": review_run_url,
+    }
+
+
 def selection_entry(pull: str, cap: object) -> dict[str, object]:
     """The select job's matrix entry revising ``owner/repo#N`` with ``cap``."""
     repository, _, number = pull.partition("#")
@@ -3354,6 +3369,7 @@ class AntagonisticRequestContracts(ReusableWorkflowCase):
         heads: object = None,
         caps: object = None,
         grants: object = None,
+        printed: dict[str, str] | None = None,
     ) -> Dispatch:
         """Run the dispatch step with a fake gh and sleep; return what it did.
 
@@ -3365,7 +3381,9 @@ class AntagonisticRequestContracts(ReusableWorkflowCase):
         nominee, as the report outputs them. ``caps`` maps a pull
         request to the grant its revision entry in the select job's
         matrix carries, or ``grants`` is the select job's
-        ``antagonistic_grants`` output itself.
+        ``antagonistic_grants`` output itself. A call that goes and names
+        a key of ``printed`` prints its value, as ``gh`` prints the URL
+        of the run it starts.
         """
         if grants is None:
             grants = self.select_grants(
@@ -3392,15 +3410,21 @@ class AntagonisticRequestContracts(ReusableWorkflowCase):
             calls.touch()
             sleeps.touch()
             count.write_text("0\n", encoding="utf-8")
+            answers = "".join(
+                f"  *{shlex.quote(key)}*) printf '%s' {shlex.quote(text)} ;;\n"
+                for key, text in (printed or {}).items()
+            )
             (fake / "gh").write_text(
                 "#!/bin/bash\n"
                 f'printf "%s\\n" "$*" >> "{calls}"\n'
+                f'went() {{\ncase "$1" in\n{answers}esac\nexit 0\n}}\n'
                 f'case "$*" in *"{fail or "never"}"*)\n'
                 f'  n=$(( $(cat "{count}") + 1 )); echo "$n" > "{count}"\n'
-                f'  [ "$n" -gt {failures} ] && exit 0\n'
+                f'  [ "$n" -gt {failures} ] && went "$*"\n'
                 "  echo 'HTTP 403: API rate limit exceeded' >&2; exit 1 ;;\n"
                 f'  *"{lost or "never"}"*) echo "{lost_answer}" >&2; exit 1 ;;\n'
-                "esac\n",
+                "esac\n"
+                'went "$*"\n',
                 encoding="utf-8",
             )
             (fake / "sleep").write_text(
@@ -3607,8 +3631,11 @@ class AntagonisticRequestContracts(ReusableWorkflowCase):
         self.assertEqual(run.sleeps, ["15"])
         outputs = step_outputs(run.output)
         self.assertEqual(outputs["requested"], '["lfreleng-actions/a#1"]')
-        self.assertEqual(outputs["failed_count"], "0")
-        self.assertEqual(json.loads(outputs["failed"]), {"include": []})
+        self.assertEqual(outputs["notice_count"], "1")
+        self.assertEqual(
+            json.loads(outputs["notices"]),
+            {"include": [notice_entry("lfreleng-actions/a#1", "requested")]},
+        )
         self.assertIn("::notice::", run.stdout)
         self.assertIn("lfreleng-actions/a#1", run.stdout)
         self.assertIn("pass 1", run.stdout)
@@ -3623,21 +3650,10 @@ class AntagonisticRequestContracts(ReusableWorkflowCase):
         self.assertEqual(run.sleeps, ["15", "60", "240"])
         outputs = step_outputs(run.output)
         self.assertEqual(outputs["requested"], "[]")
-        self.assertEqual(outputs["failed_count"], "1")
+        self.assertEqual(outputs["notice_count"], "1")
         self.assertEqual(
-            json.loads(outputs["failed"]),
-            {
-                "include": [
-                    {
-                        "pull": "lfreleng-actions/a#1",
-                        "repository": "lfreleng-actions/a",
-                        "repo_name": "a",
-                        "number": 1,
-                        "kind": "failed",
-                        "head": published_head("lfreleng-actions/a#1"),
-                    }
-                ]
-            },
+            json.loads(outputs["notices"]),
+            {"include": [notice_entry("lfreleng-actions/a#1", "failed")]},
         )
         self.assertEqual(run.stdout.count("::notice::"), 3)
         self.assertEqual(run.stdout.count("::error::"), 1)
@@ -3659,19 +3675,14 @@ class AntagonisticRequestContracts(ReusableWorkflowCase):
         self.assertEqual(
             outputs["requested"], '["lfreleng-actions/a#1","lfreleng-actions/d#3"]'
         )
-        self.assertEqual(outputs["failed_count"], "1")
-        failed = json.loads(outputs["failed"])["include"]
+        self.assertEqual(outputs["notice_count"], "3")
+        notices = json.loads(outputs["notices"])["include"]
         self.assertEqual(
-            failed,
+            notices,
             [
-                {
-                    "pull": "lfreleng-actions/b.c#2",
-                    "repository": "lfreleng-actions/b.c",
-                    "repo_name": "b.c",
-                    "number": 2,
-                    "kind": "failed",
-                    "head": published_head("lfreleng-actions/b.c#2"),
-                }
+                notice_entry("lfreleng-actions/a#1", "requested"),
+                notice_entry("lfreleng-actions/d#3", "requested"),
+                notice_entry("lfreleng-actions/b.c#2", "failed"),
             ],
         )
         self.assertIn("requested: lfreleng-actions/a#1", run.summary)
@@ -3684,7 +3695,7 @@ class AntagonisticRequestContracts(ReusableWorkflowCase):
         run = self.dispatch(pulls, fail="lfreleng-actions/a#", delays="1 2 3")
         self.assertEqual(run.sleeps, ["1", "2", "3"])
         self.assertEqual(len(run.calls), 8)
-        self.assertEqual(step_outputs(run.output)["failed_count"], "2")
+        self.assertEqual(step_outputs(run.output)["notice_count"], "2")
         for bad in ("1 2", "1 2 3 4", "1 x 3", "-1 2 3"):
             with self.subTest(delays=bad):
                 run = self.dispatch(["lfreleng-actions/a#1"], delays=bad)
@@ -3699,14 +3710,14 @@ class AntagonisticRequestContracts(ReusableWorkflowCase):
         self.assertEqual(run.status, 0)
         self.assertEqual(len(run.calls), 2)
         self.assertEqual(run.sleeps, [])
-        self.assertEqual(step_outputs(run.output)["failed_count"], "0")
+        self.assertEqual(step_outputs(run.output)["notice_count"], "2")
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "needs jq")
     def test_a_failure_github_did_not_refuse_is_never_sent_again(self) -> None:
         """A lost response or a server error may have started a run.
 
         It is sent once, is an error and an ``uncertain`` summary line,
-        in ``failed`` as kind ``uncertain`` for its own notice, and
+        in ``notices`` as kind ``uncertain`` for its own notice, and
         fails the step; the others still go.
         """
         pulls = ["lfreleng-actions/a#1", "lfreleng-actions/b#2"]
@@ -3721,19 +3732,13 @@ class AntagonisticRequestContracts(ReusableWorkflowCase):
                 self.assertEqual(run.sleeps, [])
                 outputs = step_outputs(run.output)
                 self.assertEqual(outputs["requested"], '["lfreleng-actions/a#1"]')
-                self.assertEqual(outputs["failed_count"], "1")
+                self.assertEqual(outputs["notice_count"], "2")
                 self.assertEqual(
-                    json.loads(outputs["failed"]),
+                    json.loads(outputs["notices"]),
                     {
                         "include": [
-                            {
-                                "pull": "lfreleng-actions/b#2",
-                                "repository": "lfreleng-actions/b",
-                                "repo_name": "b",
-                                "number": 2,
-                                "kind": "uncertain",
-                                "head": published_head("lfreleng-actions/b#2"),
-                            }
+                            notice_entry("lfreleng-actions/a#1", "requested"),
+                            notice_entry("lfreleng-actions/b#2", "uncertain"),
                         ]
                     },
                 )
@@ -3742,20 +3747,59 @@ class AntagonisticRequestContracts(ReusableWorkflowCase):
                 self.assertIn("uncertain: lfreleng-actions/b#2", run.summary)
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "needs jq")
-    def test_both_kinds_are_in_failed_with_their_heads(self) -> None:
-        """A refused nominee and an uncertain one each get a notice entry."""
+    def test_every_kind_is_in_notices_with_its_head(self) -> None:
+        """A requested, a refused and an uncertain nominee each get an entry."""
         pulls = ["lfreleng-actions/a#1", "lfreleng-actions/b#2", "lfreleng-actions/c#3"]
         run = self.dispatch(pulls, fail="a#1", lost="c#3")
         self.assertNotEqual(run.status, 0)
         outputs = step_outputs(run.output)
         self.assertEqual(outputs["requested"], '["lfreleng-actions/b#2"]')
-        self.assertEqual(outputs["failed_count"], "2")
-        entries = json.loads(outputs["failed"])["include"]
+        self.assertEqual(outputs["notice_count"], "3")
+        entries = json.loads(outputs["notices"])["include"]
         self.assertEqual(
             [(e["pull"], e["kind"], e["head"]) for e in entries],
             [
+                ("lfreleng-actions/b#2", "requested", published_head(pulls[1])),
                 ("lfreleng-actions/a#1", "failed", published_head(pulls[0])),
                 ("lfreleng-actions/c#3", "uncertain", published_head(pulls[2])),
+            ],
+        )
+
+    @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "needs jq")
+    def test_a_request_records_the_review_run_gh_printed(self) -> None:
+        """The first run URL of the review repository, rebuilt; nothing else.
+
+        GitHub compares owner and repository names without case, so a
+        URL naming the repository in another case counts and is
+        rebuilt from the input; a run of another repository, a run
+        number running into letters, or no URL at all records none.
+        """
+        runs = "https://github.com/lfreleng-actions/github-code-review-bot/actions/runs"
+        printed = {
+            "lfreleng-actions/a#1": (
+                "✓ Created workflow_dispatch event for"
+                f" {ANTAGONISTIC_WORKFLOW} at main\n"
+                "https://github.com/elsewhere/github-code-review-bot/actions/runs/7\n"
+                f"{runs}/12x\n"
+                "https://github.com/LFReleng-Actions/GitHub-Code-Review-Bot"
+                "/actions/runs/48052510353\n"
+                f"{runs}/9\n\nTo see runs for this workflow, try: gh run list"
+            ),
+            "lfreleng-actions/b#2": "✓ Created workflow_dispatch event",
+            "lfreleng-actions/c#3": f"{runs}/0123 {runs}/a?x=<!--",
+        }
+        run = self.dispatch(list(printed), printed=printed)
+        self.assertEqual(run.status, 0, run.stdout)
+        outputs = step_outputs(run.output)
+        self.assertEqual(outputs["notice_count"], "3")
+        self.assertEqual(
+            json.loads(outputs["notices"])["include"],
+            [
+                notice_entry(
+                    "lfreleng-actions/a#1", "requested", f"{runs}/48052510353"
+                ),
+                notice_entry("lfreleng-actions/b#2", "requested"),
+                notice_entry("lfreleng-actions/c#3", "requested"),
             ],
         )
 
@@ -3824,7 +3868,7 @@ NOTICE_STEPS = [
 
 
 class AntagonisticNoticeContracts(ReusableWorkflowCase):
-    """The notice on each pull request whose review request failed (#228)."""
+    """The notice on each pull request whose review this run requested (#228, #287)."""
 
     JOB = "antagonistic-notice"
 
@@ -3832,27 +3876,27 @@ class AntagonisticNoticeContracts(ReusableWorkflowCase):
         """Each notice job step by its id, or its name where it has none."""
         return [str(s.get("id") or s.get("name")) for s in self.steps(self.JOB)]
 
-    def test_job_follows_a_failed_request(self) -> None:
-        """Named, after select and the request, only when a nominee failed."""
+    def test_job_follows_every_request(self) -> None:
+        """Named, after select and the request, whenever a nominee has a notice."""
         job = self.jobs[self.JOB]
-        self.assertEqual(job["name"], "Report failed review requests")
+        self.assertEqual(job["name"], "Report review requests")
         self.assertEqual(job["needs"], ["select", "antagonistic"])
         self.assert_expression(
             job["if"],
-            "!cancelled() && needs.antagonistic.outputs.failed_count != '' &&"
-            " needs.antagonistic.outputs.failed_count != '0'",
+            "!cancelled() && needs.antagonistic.outputs.notice_count != '' &&"
+            " needs.antagonistic.outputs.notice_count != '0'",
         )
         self.assertEqual(job["permissions"], {"contents": "read"})
         self.assertEqual(job["timeout-minutes"], 10)
         strategy = cast(dict[str, Any], job["strategy"])
         self.assertIs(strategy["fail-fast"], False)
         self.assert_expression(
-            strategy["matrix"], "fromJSON(needs.antagonistic.outputs.failed)"
+            strategy["matrix"], "fromJSON(needs.antagonistic.outputs.notices)"
         )
         outputs = cast(dict[str, str], self.jobs["antagonistic"]["outputs"])
-        self.assert_expression(outputs["failed"], "steps.dispatch.outputs.failed")
+        self.assert_expression(outputs["notices"], "steps.dispatch.outputs.notices")
         self.assert_expression(
-            outputs["failed_count"], "steps.dispatch.outputs.failed_count"
+            outputs["notice_count"], "steps.dispatch.outputs.notice_count"
         )
 
     def test_steps_run_in_order_behind_harden_runner(self) -> None:
@@ -3894,6 +3938,10 @@ class AntagonisticNoticeContracts(ReusableWorkflowCase):
         self.assert_expression(env["NUMBER"], "matrix.number")
         self.assert_expression(env["KIND"], "matrix.kind")
         self.assert_expression(env["HEAD"], "matrix.head")
+        self.assert_expression(env["REVIEW_RUN_URL"], "matrix.review_run_url")
+        self.assert_expression(
+            env["REVIEW_REPOSITORY"], "inputs.antagonistic_repository"
+        )
         self.assertLess(
             self.position(self.JOB, "nominee"),
             self.position(self.JOB, "notice-token"),
@@ -3937,6 +3985,8 @@ class AntagonisticNoticeContracts(ReusableWorkflowCase):
                 "NUMBER": "41",
                 "KIND": "failed",
                 "HEAD": "a" * 40,
+                "REVIEW_RUN_URL": "",
+                "REVIEW_REPOSITORY": "lfreleng-actions/github-code-review-bot",
                 "SELECTED": json.dumps(selected),
                 "GITHUB_OUTPUT": str(output),
                 **changes,
@@ -3957,6 +4007,13 @@ class AntagonisticNoticeContracts(ReusableWorkflowCase):
         self.assertEqual(status, 0)
         self.assertEqual(outputs["branches"], '["code-monkey/issue-40"]')
         self.assertEqual(self.check_nominee(KIND="uncertain")[0], 0)
+        self.assertEqual(self.check_nominee(KIND="requested")[0], 0)
+        runs = "https://github.com/lfreleng-actions/github-code-review-bot/actions/runs"
+        status, _, outputs = self.check_nominee(
+            KIND="requested", REVIEW_RUN_URL=f"{runs}/48052510353"
+        )
+        self.assertEqual(status, 0)
+        self.assertEqual(outputs["branches"], '["code-monkey/issue-40"]')
         status, _, outputs = self.check_nominee(
             REPOSITORY="lfreleng-actions/other", REPO_NAME="other", NUMBER="77"
         )
@@ -3969,8 +4026,13 @@ class AntagonisticNoticeContracts(ReusableWorkflowCase):
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "needs jq")
     def test_offline_check_refuses_what_the_selection_does_not_name(self) -> None:
-        """Another owner, a bad name or number, or an unselected repository."""
+        """Another owner, a bad name or number, or an unselected repository.
+
+        A review run URL refuses too, before any mint, unless it is a run
+        of the review repository on a requested notice.
+        """
         self.assertEqual(self.check_nominee()[0], 0)
+        runs = "https://github.com/lfreleng-actions/github-code-review-bot/actions/runs"
         revision = '{"repository": "lfreleng-actions/sbom-action", "pull_number": 41'
         for name, changes in (
             ("owner", {"REPOSITORY": "elsewhere/sbom-action"}),
@@ -3980,6 +4042,21 @@ class AntagonisticNoticeContracts(ReusableWorkflowCase):
             ("zero", {"NUMBER": "0"}),
             ("number", {"NUMBER": "4x"}),
             ("kind", {"KIND": "refused"}),
+            ("url on failed", {"REVIEW_RUN_URL": f"{runs}/1"}),
+            ("url on uncertain", {"KIND": "uncertain", "REVIEW_RUN_URL": f"{runs}/1"}),
+            *(
+                ("review run url", {"KIND": "requested", "REVIEW_RUN_URL": url})
+                for url in (
+                    "https://github.com/elsewhere/github-code-review-bot/actions/runs/1",
+                    "https://github.com/LFReleng-Actions/github-code-review-bot/actions/runs/1",
+                    f"{runs}/0",
+                    f"{runs}/12x",
+                    f"{runs}/",
+                    f"{runs}/1\n::warning::x",
+                    f"{runs}/1/attempts/2",
+                    f"http://github.com/{runs[19:]}/1",
+                )
+            ),
             ("short head", {"HEAD": "a" * 12}),
             ("head", {"HEAD": "g" * 40}),
             ("unselected", {"SELECTED": '{"include": []}'}),
@@ -4049,6 +4126,7 @@ class AntagonisticNoticeContracts(ReusableWorkflowCase):
         self.assert_expression(env["BRANCHES"], "steps.nominee.outputs.branches")
         self.assert_expression(env["KIND"], "matrix.kind")
         self.assert_expression(env["HEAD"], "matrix.head")
+        self.assert_expression(env["REVIEW_RUN_URL"], "matrix.review_run_url")
         run = flatten(step["run"])
         self.assertIn("python3 monkey-assets/scripts/request_notice.py", run)
         for flag in (
@@ -4060,6 +4138,7 @@ class AntagonisticNoticeContracts(ReusableWorkflowCase):
             '--run-id "$RUN_ID"',
             '--run-url "$RUN_URL"',
             '--review-repository "$REVIEW_REPOSITORY"',
+            '--review-run-url "$REVIEW_RUN_URL"',
             '--branches "$BRANCHES"',
             '--summary "$GITHUB_STEP_SUMMARY"',
         ):

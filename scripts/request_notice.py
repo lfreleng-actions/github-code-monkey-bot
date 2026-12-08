@@ -1,14 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 The Linux Foundation
 
-"""Tell a pull request its antagonistic review request did not go (issue #228).
+"""Tell a pull request what became of its antagonistic review request (#228, #287).
 
 The antagonistic job tries each dispatch on up to four passes
-(docs/DESIGN.md section 20.5); a nominee that never goes (kind
-``failed``), or whose one dispatch ended in an error that does not say
-whether GitHub accepted it (kind ``uncertain``), turns the run red,
-which nobody reading the pull request sees. The notice job runs this
-script once per such nominee. It reads the pull request and posts one
+(docs/DESIGN.md section 20.5). A nominee it dispatched (kind
+``requested``) would otherwise leave no sign on the pull request, and
+one that never goes (kind ``failed``), or whose one dispatch ended in
+an error that does not say whether GitHub accepted it (kind
+``uncertain``), turns the run red, which nobody reading the pull
+request sees either. The notice job runs this script once per nominee;
+a ``requested`` notice links the review bot's run when ``gh`` printed
+its URL (``--review-run-url``). It reads the pull request and posts one
 comment on it when the pull request is open, this App opened it, its
 head branch is one this run selected (``--branches``, from the trusted
 selection, since the nominee comes from an unauthenticated result), its
@@ -44,13 +47,21 @@ BRANCH_RE = re.compile(r"code-monkey/issue-[1-9][0-9]*")
 RUN_URL_RE = re.compile(
     r"https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/actions/runs/(?P<run>[1-9][0-9]*)"
 )
+REVIEW_RUN_RE = re.compile(
+    r"https://github\.com/(?P<repository>[^/]+/[^/]+)/actions/runs/[1-9][0-9]*"
+)
 # Each kind of notice, as the line saying what the script did names it.
-KINDS = {"failed": "a failed notice", "uncertain": "an uncertain notice"}
+KINDS = {
+    "failed": "a failed notice",
+    "uncertain": "an uncertain notice",
+    "requested": "a requested notice",
+}
 # The notice's last line, nothing after it; a marker quoted mid-body
 # is text, and the kind and head it names are what the notice was about.
 MARKER_RE = re.compile(
     r"(?:^|\n)<!-- code-monkey-notice antagonistic-request"
-    r" kind=(?P<kind>[a-z]+) head=(?P<head>[0-9a-f]{40}) run=[1-9][0-9]* -->\s*\Z"
+    rf" kind=(?P<kind>{'|'.join(KINDS)}) head=(?P<head>[0-9a-f]{{40}})"
+    r" run=[1-9][0-9]* -->\s*\Z"
 )
 PER_PAGE = 100
 # Pages of pull request comments the search reads before it fails
@@ -67,9 +78,26 @@ def marker(kind: str, head: str, run_id: str) -> str:
 
 
 def notice_body(
-    kind: str, head: str, run_id: str, run_url: str, review_repository: str
+    kind: str,
+    head: str,
+    run_id: str,
+    run_url: str,
+    review_repository: str,
+    review_run_url: str = "",
 ) -> str:
     """The whole comment, from validated values alone."""
+    if kind == "requested":
+        what = (
+            "🐒 Notice from the Code Monkey workflow: requested an antagonistic"
+            f" review of head `{head[:12]}` from the review bot"
+        )
+        where = (
+            f", in [this review run]({review_run_url})."
+            if review_run_url
+            else f"; its run is in the Actions tab of `{review_repository}`"
+            " (`code-review-antagonistic.yaml`)."
+        )
+        return f"{what}{where}\n\n{marker(kind, head, run_id)}"
     opening = "🐒 Notice from the Code Monkey workflow: the request for an antagonistic"
     if kind == "failed":
         what = (
@@ -175,7 +203,12 @@ def notify(args: argparse.Namespace) -> str:
         return f"not posted on {where}: {reason}"
     head = args.head
     body = notice_body(
-        args.kind, head, args.run_id, args.run_url, args.review_repository
+        args.kind,
+        head,
+        args.run_id,
+        args.run_url,
+        args.review_repository,
+        args.review_run_url,
     )
 
     def write() -> dict[str, Any]:
@@ -209,6 +242,12 @@ def checked(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         parser.error("--run-url is not this run's URL")
     if not github.REPO_RE.fullmatch(args.review_repository):
         parser.error("--review-repository is not owner/repo")
+    if args.review_run_url:
+        review = REVIEW_RUN_RE.fullmatch(args.review_run_url)
+        if args.kind != "requested":
+            parser.error("--review-run-url belongs to a requested notice alone")
+        if review is None or review.group("repository") != args.review_repository:
+            parser.error("--review-run-url is not a run of --review-repository")
     try:
         branches = json.loads(args.branches)
     except ValueError:
@@ -228,7 +267,7 @@ def checked(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
 def main(argv: list[str] | None = None) -> int:
     """Run the notice; 0 whether or not it posted, 1 on a GitHub failure."""
     parser = argparse.ArgumentParser(
-        description="Tell a pull request its antagonistic review request did not go."
+        description="Tell a pull request what became of its antagonistic review request."
     )
     parser.add_argument("--repository", required=True)
     parser.add_argument("--number", type=int, required=True)
@@ -238,6 +277,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--run-url", required=True)
     parser.add_argument("--review-repository", required=True)
+    parser.add_argument("--review-run-url", default="")
     parser.add_argument("--branches", required=True)
     parser.add_argument("--summary", type=Path)
     args = parser.parse_args(argv)
