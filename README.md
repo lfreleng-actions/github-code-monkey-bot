@@ -74,7 +74,9 @@ names its work: a
 list of issues to work (`repo#N`, `owner/repo#N` or URLs), a list of
 the bot's open pull requests to revise, or `revise_only`. The
 reusable workflow refuses a run that names none of them before it
-selects anything or mints a token. The form also sets a model, a
+selects anything or mints a token. The form also sets a model
+(Copilot Fusion at the `standard` tier by default; untick
+`fusion_auto_model_select` to choose a fixed model), a
 mode (`select`, `branches`, `pull-requests`), issue, runtime and
 round caps (`max_rounds` lifts the ten-round limit per antagonistic
 review round for one run; sixty rounds in all stays the ceiling

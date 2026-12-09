@@ -5350,7 +5350,7 @@ class CronCallerContracts(WorkflowCase):
             " || inputs.issues != '' && format('work {0}', inputs.issues)"
             " || inputs.revise_only && 'revise-only scan'"
             " || 'nothing named',"
-            " inputs.fusion_auto_model_select"
+            " !inputs.inherit_run_parameters && inputs.fusion_auto_model_select"
             " && format(' (Fusion {0})', inputs.fusion_tier) || '',"
             " inputs.dry_run && ' (dry run)' || '')",
         )
@@ -5391,7 +5391,7 @@ class CronCallerContracts(WorkflowCase):
             "revise_only": False,
             "outstanding_only": False,
             "continues_run": "",
-            "fusion_auto_model_select": False,
+            "fusion_auto_model_select": True,
             "fusion_tier": "standard",
         }
         for name, default in defaults.items():
@@ -6665,18 +6665,18 @@ class FusionContracts(ReusableWorkflowCase):
 
 
 class FusionCallerContracts(WorkflowCase):
-    """The dispatch form's Fusion switch and tier, off by default (#240)."""
+    """The dispatch form's Fusion switch and tier, on by default (#289)."""
 
     WORKFLOW = CRON
 
-    def test_form_offers_the_switch_off(self) -> None:
-        """A boolean off by default, and a tier choice that starts at standard."""
+    def test_form_offers_the_switch_on(self) -> None:
+        """A boolean on by default, and a tier choice that starts at standard."""
         inputs = cast(
             dict[str, dict[str, Any]], self.triggers["workflow_dispatch"]["inputs"]
         )
         switch = inputs["fusion_auto_model_select"]
         self.assertEqual(switch["type"], "boolean")
-        self.assertIs(switch["default"], False)
+        self.assertIs(switch["default"], True)
         tier = inputs["fusion_tier"]
         self.assertEqual(tier["type"], "choice")
         self.assertEqual(tier["options"], list(FUSION_TIERS))
@@ -6732,10 +6732,14 @@ class FusionCallerContracts(WorkflowCase):
         self.assertEqual(output, "")
 
     def test_run_name_marks_a_fusion_run(self) -> None:
-        """A Fusion dispatch says so, with its tier, in the Actions list."""
+        """A Fusion dispatch says so, with its tier, in the Actions list.
+
+        A round that inherits its parameters claims no tier: its model
+        comes from the pull request, not the form's Fusion switch.
+        """
         run_name = unwrap(str(self.workflow["run-name"]))
         self.assertIn(
-            "inputs.fusion_auto_model_select"
+            "!inputs.inherit_run_parameters && inputs.fusion_auto_model_select"
             " && format(' (Fusion {0})', inputs.fusion_tier) || ''",
             " ".join(run_name.split()),
         )

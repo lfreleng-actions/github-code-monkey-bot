@@ -19,7 +19,9 @@ name: 'Code Monkey ⏰'
 # its pull requests, else its issues, else a revise-only scan. A
 # dispatch naming none of them fails the input check. The lists are
 # the operator's raw input; GitHub truncates a long name. A Copilot
-# Fusion run says so and names its tier.
+# Fusion run says so and names its tier. A run that inherits its
+# parameters takes its model from the pull request, not the form, so
+# its name claims no tier.
 run-name: >-
   ${{ format('Code Monkey ⏰: {0}{1}{2}',
   inputs.pull_requests != ''
@@ -27,7 +29,7 @@ run-name: >-
   || inputs.issues != '' && format('work {0}', inputs.issues)
   || inputs.revise_only && 'revise-only scan'
   || 'nothing named',
-  inputs.fusion_auto_model_select
+  !inputs.inherit_run_parameters && inputs.fusion_auto_model_select
   && format(' (Fusion {0})', inputs.fusion_tier) || '',
   inputs.dry_run && ' (dry run)' || '') }}
 
@@ -40,7 +42,7 @@ on:
         type: boolean
         default: false
       model:
-        description: 'Model'
+        description: 'Model; used only when Fusion is off'
         type: choice
         options:
           - 'Claude Opus 5.5'
@@ -52,7 +54,7 @@ on:
         description: >-
           Let Copilot Fusion pick the model per task; overrides Model
         type: boolean
-        default: false
+        default: true
       fusion_tier:
         description: 'Copilot Fusion tier; used only when Fusion is on'
         type: choice
