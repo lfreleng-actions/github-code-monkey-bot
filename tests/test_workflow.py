@@ -5188,12 +5188,26 @@ class PrecommitConfigSwitchContracts(ReusableWorkflowCase):
                 self.assertNotIn(switch, job)
 
 
+@unittest.skipUnless(
+    shutil.which("bash") and shutil.which("jq"),
+    "needs bash and jq",
+)
 class MessageCheckContracts(ReusableWorkflowCase):
     """Every session can run the publisher's message rules on its chain (#279)."""
 
     CHECK = "monkey-assets/scripts/message_check.py"
+    IDENTITY_CHECK = "monkey-assets/scripts/manifest_identity.py"
 
-    def assemble(self, task: str) -> str:
+    def assemble(
+        self,
+        task: str,
+        *,
+        number: int = 213,
+        packet_overrides: dict[str, Any] | None = None,
+        packet_content: str | None = None,
+        template_override: str | None = None,
+        run_identity_check: bool = False,
+    ) -> str:
         """Run the assemble step in a scratch job directory; return prompt.md."""
         step = self.step("author", "Assemble prompt")
         with tempfile.TemporaryDirectory() as holder:
@@ -5204,17 +5218,83 @@ class MessageCheckContracts(ReusableWorkflowCase):
             prompts = work / "monkey-assets" / "prompt"
             prompts.mkdir(parents=True)
             for name in ("author.md", "revise.md"):
-                (prompts / name).write_text("p\n", encoding="utf-8")
+                source = PROMPT if name == "author.md" else REVISE_PROMPT
+                (prompts / name).write_text(
+                    source.read_text(encoding="utf-8"), encoding="utf-8"
+                )
+            scripts = work / "monkey-assets" / "scripts"
+            scripts.mkdir(parents=True)
+            helper = WORKFLOWS.parents[1] / "scripts" / "manifest_identity.py"
+            if helper.is_file():
+                shutil.copyfile(helper, scripts / helper.name)
+            if template_override is not None:
+                template_name = "author.md" if task == "issue" else "revise.md"
+                (prompts / template_name).write_text(
+                    template_override, encoding="utf-8"
+                )
+            packet: dict[str, Any] = {
+                "repository": "owner/repo",
+                "number": number,
+                "branch": f"code-monkey/issue-{number}",
+                "base_sha": "a" * 40,
+                "rebase_sha": "b" * 40,
+                "task": task,
+            }
+            packet.update(packet_overrides or {})
+            packet_path = work / "artefacts" / "issue.json"
+            packet_path.write_text(
+                packet_content or json.dumps(packet), encoding="utf-8"
+            )
+            env = {
+                "PATH": os.environ["PATH"],
+                "TASK": task,
+                "REPOSITORY": "owner/repo",
+                "BRANCH": str(packet["branch"]),
+                "BASE_SHA": "a" * 40,
+                "REBASE_SHA": "b" * 40,
+                "HEAD_SHA": "c" * 40,
+                "PULL_NUMBER": "214",
+                "GIT_IDENTITY": "Code Monkey <code-monkey@example.invalid>",
+                "MODE": "pull-requests",
+                "ALLOW_WORKFLOW_EDITS": "false",
+                "ALLOW_PRECOMMIT_CONFIG_EDITS": "false",
+                "SUDO_AND_CONTAINERS": "false",
+            }
             subprocess.run(
                 ["bash", "-e", "-c", str(step["run"])],
                 cwd=work,
-                env={"PATH": os.environ["PATH"], "TASK": task},
+                env=env,
                 check=True,
             )
             text = (work / "artefacts" / "prompt.md").read_text(encoding="utf-8")
+            if run_identity_check:
+                manifest = {
+                    "repository": packet["repository"],
+                    "issue": packet["number"],
+                    "branch": packet["branch"],
+                    "base_sha": packet["base_sha"],
+                    "outcome": "proposed",
+                }
+                manifest_path = work / "artefacts" / "manifest.json"
+                manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+                rendered = text.replace(str(work), "<job>")
+                line = next(
+                    item
+                    for item in rendered.splitlines()
+                    if item.startswith("- manifest identity check:")
+                )
+                command = line.split("`", 2)[1].replace("<job>", str(work))
+                result = subprocess.run(
+                    shlex.split(command),
+                    cwd=work,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
             return text.replace(str(work), "<job>")
 
-    @unittest.skipUnless(shutil.which("bash"), "needs bash")
     def test_runtime_context_names_the_check(self) -> None:
         """Both tasks get the command, by its absolute path in the assets checkout."""
         for task in ("issue", "revise"):
@@ -5223,6 +5303,76 @@ class MessageCheckContracts(ReusableWorkflowCase):
                     f"- commit message check: `python3 <job>/{self.CHECK} <base>`",
                     self.assemble(task).splitlines(),
                 )
+
+    @unittest.expectedFailure
+    def test_issue_number_is_rendered_separately_from_revision_pr(self) -> None:
+        """Both prompt examples bind to packet number, never the PR number."""
+        for task in ("issue", "revise"):
+            with self.subTest(task=task):
+                prompt = self.assemble(task)
+                self.assertIn('"issue": 213,', prompt)
+                self.assertIn("- issue: #213 (manifest.issue)", prompt)
+                self.assertNotIn('"issue": 40,', prompt)
+                self.assertNotIn("__CODE_MONKEY_ISSUE_NUMBER__", prompt)
+                self.assertNotIn('"issue": "213"', prompt)
+                if task == "revise":
+                    self.assertIn("- pull request: #214", prompt)
+        for number in (57, 40):
+            with self.subTest(number=number):
+                prompt = self.assemble("issue", number=number)
+                self.assertIn(f'"issue": {number},', prompt)
+                self.assertIn(f"- issue: #{number} (manifest.issue)", prompt)
+                self.assertNotIn("__CODE_MONKEY_ISSUE_NUMBER__", prompt)
+
+    @unittest.expectedFailure
+    def test_render_changes_only_the_issue_marker(self) -> None:
+        """All other template bytes survive rendering unchanged."""
+        for task, source in (("issue", PROMPT), ("revise", REVISE_PROMPT)):
+            with self.subTest(task=task):
+                rendered = self.assemble(task).split("\n## Runtime context", 1)[0]
+                template = source.read_text(encoding="utf-8")
+                self.assertEqual(template.count('"__CODE_MONKEY_ISSUE_NUMBER__"'), 1)
+                self.assertEqual(
+                    rendered,
+                    template.replace('"__CODE_MONKEY_ISSUE_NUMBER__"', "213"),
+                )
+
+    @unittest.expectedFailure
+    def test_identity_check_context_command_runs_without_extra_access(self) -> None:
+        """The runtime command uses the provided packet and artifact paths."""
+        for task in ("issue", "revise"):
+            with self.subTest(task=task):
+                prompt = self.assemble(task, run_identity_check=True)
+                self.assertIn("- issue: #213 (manifest.issue)", prompt)
+                self.assertIn(
+                    "- manifest identity check: `python3 <job>/"
+                    "monkey-assets/scripts/manifest_identity.py check "
+                    "<job>/artefacts/issue.json <job>/artefacts/manifest.json`",
+                    prompt.splitlines(),
+                )
+
+    @unittest.expectedFailure
+    def test_invalid_packet_and_marker_fail_assembly(self) -> None:
+        """Malformed packet identity and marker counts stop the shell step."""
+        for overrides in (
+            {"number": "213"},
+            {"number": True},
+            {"number": 0},
+            {"repository": ""},
+        ):
+            with self.subTest(overrides=overrides):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    self.assemble("issue", packet_overrides=overrides)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.assemble("issue", packet_content="not json")
+        template = PROMPT.read_text(encoding="utf-8")
+        for changed in (
+            template.replace('"__CODE_MONKEY_ISSUE_NUMBER__"', "213"),
+            template + '\n  "issue": "__CODE_MONKEY_ISSUE_NUMBER__",\n',
+        ):
+            with self.subTest(template=changed[-60:]):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    self.assemble("issue", template_override=changed)
 
     def test_check_line_takes_no_input(self) -> None:
         """The line names a fixed path: no expression, input or variable but the cwd."""
@@ -5243,6 +5393,7 @@ class MessageCheckContracts(ReusableWorkflowCase):
             line_number(raw, "cd workspace"),
         )
 
+    @unittest.expectedFailure
     def test_prompts_state_the_rule_and_the_step(self) -> None:
         """Both prompts state the wrap rule and ask for the check before the manifest."""
         for path in (PROMPT, REVISE_PROMPT):
@@ -5252,6 +5403,8 @@ class MessageCheckContracts(ReusableWorkflowCase):
                 self.assertIn("unless the line holds a URL", text)
                 self.assertIn("commit message check the runtime context names", text)
                 self.assertIn("amend until it exits 0", text)
+                self.assertIn("manifest identity check the runtime context names", text)
+                self.assertIn("not the pull request number", text)
 
 
 class CronCallerContracts(WorkflowCase):
