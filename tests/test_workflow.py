@@ -553,6 +553,10 @@ class AuthorJobContracts(ReusableWorkflowCase):
             outputs = output.read_text(encoding="utf-8")
             self.assertIn(f"git_identity={name} <{mail}>", outputs)
             self.assertNotIn("[bot]", outputs)
+            issue_packet = json.loads(
+                (work / "artefacts" / "issue.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(issue_packet["task"], "issue")
 
     def test_runtime_context_names_the_placeholder_identity(self) -> None:
         """The prompt presents the git identity as a placeholder, not the bot."""
@@ -5196,7 +5200,6 @@ class MessageCheckContracts(ReusableWorkflowCase):
     """Every session can run the publisher's message rules on its chain (#279)."""
 
     CHECK = "monkey-assets/scripts/message_check.py"
-    IDENTITY_CHECK = "monkey-assets/scripts/manifest_identity.py"
 
     def assemble(
         self,
@@ -5243,7 +5246,8 @@ class MessageCheckContracts(ReusableWorkflowCase):
             packet.update(packet_overrides or {})
             packet_path = work / "artefacts" / "issue.json"
             packet_path.write_text(
-                packet_content or json.dumps(packet), encoding="utf-8"
+                packet_content if packet_content is not None else json.dumps(packet),
+                encoding="utf-8",
             )
             env = {
                 "PATH": os.environ["PATH"],
@@ -5304,7 +5308,6 @@ class MessageCheckContracts(ReusableWorkflowCase):
                     self.assemble(task).splitlines(),
                 )
 
-    @unittest.expectedFailure
     def test_issue_number_is_rendered_separately_from_revision_pr(self) -> None:
         """Both prompt examples bind to packet number, never the PR number."""
         for task in ("issue", "revise"):
@@ -5324,7 +5327,6 @@ class MessageCheckContracts(ReusableWorkflowCase):
                 self.assertIn(f"- issue: #{number} (manifest.issue)", prompt)
                 self.assertNotIn("__CODE_MONKEY_ISSUE_NUMBER__", prompt)
 
-    @unittest.expectedFailure
     def test_render_changes_only_the_issue_marker(self) -> None:
         """All other template bytes survive rendering unchanged."""
         for task, source in (("issue", PROMPT), ("revise", REVISE_PROMPT)):
@@ -5337,7 +5339,6 @@ class MessageCheckContracts(ReusableWorkflowCase):
                     template.replace('"__CODE_MONKEY_ISSUE_NUMBER__"', "213"),
                 )
 
-    @unittest.expectedFailure
     def test_identity_check_context_command_runs_without_extra_access(self) -> None:
         """The runtime command uses the provided packet and artifact paths."""
         for task in ("issue", "revise"):
@@ -5351,7 +5352,6 @@ class MessageCheckContracts(ReusableWorkflowCase):
                     prompt.splitlines(),
                 )
 
-    @unittest.expectedFailure
     def test_invalid_packet_and_marker_fail_assembly(self) -> None:
         """Malformed packet identity and marker counts stop the shell step."""
         for overrides in (
@@ -5393,7 +5393,6 @@ class MessageCheckContracts(ReusableWorkflowCase):
             line_number(raw, "cd workspace"),
         )
 
-    @unittest.expectedFailure
     def test_prompts_state_the_rule_and_the_step(self) -> None:
         """Both prompts state the wrap rule and ask for the check before the manifest."""
         for path in (PROMPT, REVISE_PROMPT):
@@ -5403,8 +5402,11 @@ class MessageCheckContracts(ReusableWorkflowCase):
                 self.assertIn("unless the line holds a URL", text)
                 self.assertIn("commit message check the runtime context names", text)
                 self.assertIn("amend until it exits 0", text)
-                self.assertIn("manifest identity check the runtime context names", text)
-                self.assertIn("not the pull request number", text)
+                self.assertIn(
+                    "run the `manifest identity check` command in the runtime context",
+                    text,
+                )
+                self.assertIn("not a pull request number", text)
 
 
 class CronCallerContracts(WorkflowCase):

@@ -175,7 +175,11 @@ round summary.
    back before you end the session: confirm the file parses as JSON,
    carries a non-empty `round_summary` unless `outcome` is
    `abstain`, and, when `outcome` is `proposed`, carries a non-empty
-   `pr_title` and `pr_body`.
+   `pr_title` and `pr_body`. The issue is the packet's issue number,
+   not a pull request number. After writing and rereading the final
+   manifest, run the `manifest identity check` command in the runtime
+   context. Correct your own output and rerun until it exits 0; rerun
+   the check after every rewrite.
 
 ## Failing checks
 
@@ -318,7 +322,7 @@ guidance says which checks a change needs.
   "schema": 1,
   "outcome": "proposed",
   "repository": "<owner/repo from the runtime context>",
-  "issue": 40,
+  "issue": "__CODE_MONKEY_ISSUE_NUMBER__",
   "base_sha": "<base_sha, or rebase_sha after a rebase>",
   "branch": "<branch from the runtime context>",
   "reason": null,

@@ -241,12 +241,12 @@ these organisations for their forks:
 
 <!-- markdownlint-disable MD013 -->
 
-| Fork organisation | Holds forks of |
-| ----------------- | -------------- |
-| `lfreleng-bot-forks` | Every organisation without a dedicated pool, `lfreleng-actions` included |
-| `lfreleng-bot-forks-onap` | ONAP project repositories |
-| `lfreleng-bot-forks-oransc` | O-RAN-SC project repositories |
-| `lfreleng-bot-forks-opendaylight` | OpenDaylight project repositories |
+| Fork organisation                 | Holds forks of                                                           |
+| --------------------------------- | ------------------------------------------------------------------------ |
+| `lfreleng-bot-forks`              | Every organisation without a dedicated pool, `lfreleng-actions` included |
+| `lfreleng-bot-forks-onap`         | ONAP project repositories                                                |
+| `lfreleng-bot-forks-oransc`       | O-RAN-SC project repositories                                            |
+| `lfreleng-bot-forks-opendaylight` | OpenDaylight project repositories                                        |
 
 <!-- markdownlint-enable MD013 -->
 
@@ -574,16 +574,16 @@ features:
 
 <!-- markdownlint-disable MD013 -->
 
-| Category | Label | Or Type |
-| -------- | ----- | ------- |
-| `bugs` | `bug` | Bug |
-| `features` | `feature` | Feature |
-| `docs` | `documentation` | |
-| `ci` | `CI` | |
-| `code_quality` | `code-quality` | |
-| `refactor` | `refactor` | |
-| `performance` | `performance` | |
-| `other` | none of the above | |
+| Category       | Label             | Or Type |
+| -------------- | ----------------- | ------- |
+| `bugs`         | `bug`             | Bug     |
+| `features`     | `feature`         | Feature |
+| `docs`         | `documentation`   |         |
+| `ci`           | `CI`              |         |
+| `code_quality` | `code-quality`    |         |
+| `refactor`     | `refactor`        |         |
+| `performance`  | `performance`     |         |
+| `other`        | none of the above |         |
 
 <!-- markdownlint-enable MD013 -->
 
@@ -937,9 +937,12 @@ which bounds `max_runtime_minutes` at 330.
 
 - A clone of the target repository at the SHA recorded in
   `selection.json`, made without credentials.
-- The issue packet for this single issue: title, body, labels,
-  Priority, Type, filtered comments (§6), extracted from
-  `selection.json` and a per-issue fetch made in the select job.
+- The issue packet for this single issue: repository and explicit
+  issue number, branch, base, title, body, labels, Priority, Type,
+  filtered comments (§6), extracted from `selection.json` and a
+  per-issue fetch made in the select job. The author prompt's manifest
+  example renders its issue field from this packet number; for a
+  revision, that issue number is distinct from the pull request number.
 - The organisation `AGENTS.md`, fetched in the **select** job from
   `lfreleng-actions/.github` at a commit SHA the select job records,
   and carried in the evidence artifact. The author job does not
@@ -965,6 +968,13 @@ which bounds `max_runtime_minutes` at 330.
   each commit (§8 step 4) and reads the local repository alone. Its
   verdict is advice to the agent: no later job reads it, and the
   publisher's verdict stands on its own run of the same rules.
+- A manifest identity check, `scripts/manifest_identity.py` in the
+  assets checkout, which the runtime context names by its absolute
+  path together with the packet and manifest paths. It locally checks
+  repository, issue, branch and permitted base identity without
+  changing either file. This is advice inside the untrusted author
+  session, not a trusted attestation or a replacement for publisher
+  validation.
 
 ### 7.2 Copilot CLI invocation
 
@@ -1012,8 +1022,9 @@ the artefacts directory, where the agent writes its manifest and
 the workflow keeps the prompt, packet and guidance, and the assets
 checkout's `scripts` directory, since the CLI refuses a command that
 names a path outside its granted directories and the message check
-(§7.1) lives there. No step after the session runs anything from the
-assets checkout, and §4.1 already grants the session the runner.
+(§7.1) and manifest identity check (§7.1) live there. No step after
+the session runs anything from the assets checkout, and §4.1 already
+grants the session the runner.
 
 `--no-custom-instructions` stops the CLI loading instruction files
 from the checkout on its own terms. The prompt injects the org
@@ -1132,6 +1143,15 @@ the session's run over the files its commits change, after its last
 commit, as it ran. The publisher marks a proposal whose last hook
 run did not exit 0 and publishes it all the same (§18.2).
 
+The two prompt templates use one quoted marker for the manifest's
+`issue` example. Assembly validates packet identity, renders the issue
+marker as a JSON integer, and uses the same packet number in the
+runtime context, explicitly distinguishing it from a revision's pull
+request number. Rule 7 asks the agent to run the local identity check
+after writing and rereading its manifest, and after any rewrite. This
+check remains untrusted author-side advice: selection-bound validation
+in the publisher remains independent and rejects mismatched identity.
+
 The publisher's mechanical checks (§8) do overlap the guidance on
 purpose: they are the gate that decides whether a proposal can merge,
 not a second statement of the policy, and they cover the subset a
@@ -1161,11 +1181,15 @@ field and no continuation carries it. The select job resolves it in
 the result as its `agent_egress_mode` output, which the author job
 and the report read; no other step reads the raw input.
 
-| Mode | Loaded list | harden-runner policy |
-| ---- | ----------- | -------------------- |
-| `allow-list` (default) | Organisation list plus bot list | `block` |
-| `block-all` | Bot list alone | `block` |
-| audit-o&#110;ly | None enforced | `audit`, with a warning in every run |
+<!-- markdownlint-disable MD013 -->
+
+| Mode                   | Loaded list                     | harden-runner policy                 |
+| ---------------------- | ------------------------------- | ------------------------------------ |
+| `allow-list` (default) | Organisation list plus bot list | `block`                              |
+| `block-all`            | Bot list alone                  | `block`                              |
+| audit-o&#110;ly        | None enforced                   | `audit`, with a warning in every run |
+
+<!-- markdownlint-enable MD013 -->
 
 The bot list is `harden-runner/bots/code_monkey.txt`. Both coordinates
 are literals in the author job's environment, at one commit of the
@@ -1851,50 +1875,50 @@ For each selected issue:
 
 <!-- markdownlint-disable MD013 -->
 
-| Input | Type | Default | Notes |
-| ----- | ---- | ------- | ----- |
-| `org` | string | required | Target owner |
-| `mode` | string | `pull-requests` | `select`, `branches`, `pull-requests` |
-| `dry_run` | boolean | `true` | Author runs; publisher writes nothing |
-| `model` | string | `claude-opus-5.5` | Copilot model identifier (§10.3); `fusion` routes through Copilot Fusion |
-| `fusion_tier` | string | `''` | §10.3: `standard`, `high` or `max`, required with `model: fusion` and refused with any other model |
-| `max_pull_requests` | string | `'10'` | `0` = up to the matrix limit |
-| `max_runtime_minutes` | string | `'180'` | Per agent |
-| `stale_status_minutes` | string | `'8'` | §13.1: a listed pending status older than this is stale; `0` turns it off |
-| `max_concurrent_agents` | string | `'10'` | 1–30, matrix `max-parallel` |
-| `allow_subagents` | boolean | `true` | §7.2 |
-| `include_dotgithub` | boolean | `false` | §6 |
-| `load_repo_skills` | boolean | `false` | §7.2: trust checkout skills |
-| `allow_workflow_edits` | boolean | `false` | §8 step 3: let new proposals change `.github/workflows/`; the `workflow-edits-ok` label grants one issue the same, rounds included |
-| `allow_precommit_config_edits` | boolean | `false` | §8 step 3: let new proposals change the root `.pre-commit-config.yaml`; the `precommit-edits-ok` label grants one issue the same, rounds included |
-| `request_review` | boolean | `true` | §8 steps 10–11: request, await, report |
-| `request_antagonistic_review` | boolean | `true` | §20.5: ask the review bot after a clean review |
-| `antagonistic_repository` | string | `lfreleng-actions/github-code-review-bot` | Holds the antagonistic workflow (§20.5) |
-| `issues` | string | `''` | Issues to work (§6) |
-| `pull_requests` | string | `''` | Bot pull requests to revise (§20) |
-| `revise` | boolean | `true` | §20: revise before working new issues |
-| `revise_only` | boolean | `false` | §6: revise the bot's pull requests with work outstanding |
-| `outstanding_only` | boolean | `false` | §20.6: named pull requests take the scan's tests |
-| `continues_run` | string | `''` | §20.6: the dispatching run, which must have published |
-| `inherit_run_parameters` | boolean | `false` | §20.1: take the run parameters from the named pull request's latest round footer; one pull request alone |
-| `antagonistic_rounds` | string | `''` | §20.1: antagonistic reviews to allow the named pull requests: `N` more (1-99), `0` no cap, `default` removes a grant; empty keeps theirs. Needs `pull_requests` |
-| `continue_rounds` | boolean | `false` | §20.6: the caller dispatches `continue_pull_requests`; the outcome comment says who answers a late maintainer comment |
-| `exclude_repos` | string | `''` | Commas and/or spaces; overrides bundled list |
-| `issue_authors` | string | `''` | §6: logins trusted to open and edit issues; empty fails the run |
-| `only_known_authors` | string | `''` | §6: `false` turns `issue_authors` off; empty or `true` keeps it; else fails |
-| `fork_pool_token_max_days` | string | `''` | §10.6: longest token lifetime, 1 to 366 days; empty means 90; else fails |
-| `fork_pool_token_expires` | string | `''` | §10.6: recorded token expiry, `YYYY-MM-DD`; a mismatch warns |
-| `guidance_repository` | string | `<org>/.github` | Holds the org `AGENTS.md` |
-| `guidance_ref` | string | `main` | Branch or tag recorded and used |
-| `harden_runner_egress` | string | `block` | Trusted jobs; the author job follows `agent_egress_mode` |
-| `agent_egress_mode` | string | `''` | §7.5: `block-all`, `allow-list` or audit-o&#110;ly; empty means `allow-list`; else fails |
-| `harden_runner_allowlist` | string | `''` | Allow-list action coordinate |
-| `harden_runner_supplemental_allowlist` | string | `''` | Merged with the baseline; required when set |
-| `harden_runner_supplemental_unpinned` | boolean | `false` | Same-org supplemental may omit `@ref` |
-| `harden_runner_extra_endpoints` | string | `''` | Inline `host[:port]` tokens merged in |
-| `github_app_client_id` | string | `''` | Empty limits runs to dry-run |
-| `assets_repository` | string | this repo | Prompt and scripts |
-| `assets_ref` | string | `''` | Resolved to a SHA in select |
+| Input                                  | Type    | Default                                   | Notes                                                                                                                                                           |
+| -------------------------------------- | ------- | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `org`                                  | string  | required                                  | Target owner                                                                                                                                                    |
+| `mode`                                 | string  | `pull-requests`                           | `select`, `branches`, `pull-requests`                                                                                                                           |
+| `dry_run`                              | boolean | `true`                                    | Author runs; publisher writes nothing                                                                                                                           |
+| `model`                                | string  | `claude-opus-5.5`                         | Copilot model identifier (§10.3); `fusion` routes through Copilot Fusion                                                                                        |
+| `fusion_tier`                          | string  | `''`                                      | §10.3: `standard`, `high` or `max`, required with `model: fusion` and refused with any other model                                                              |
+| `max_pull_requests`                    | string  | `'10'`                                    | `0` = up to the matrix limit                                                                                                                                    |
+| `max_runtime_minutes`                  | string  | `'180'`                                   | Per agent                                                                                                                                                       |
+| `stale_status_minutes`                 | string  | `'8'`                                     | §13.1: a listed pending status older than this is stale; `0` turns it off                                                                                       |
+| `max_concurrent_agents`                | string  | `'10'`                                    | 1–30, matrix `max-parallel`                                                                                                                                     |
+| `allow_subagents`                      | boolean | `true`                                    | §7.2                                                                                                                                                            |
+| `include_dotgithub`                    | boolean | `false`                                   | §6                                                                                                                                                              |
+| `load_repo_skills`                     | boolean | `false`                                   | §7.2: trust checkout skills                                                                                                                                     |
+| `allow_workflow_edits`                 | boolean | `false`                                   | §8 step 3: let new proposals change `.github/workflows/`; the `workflow-edits-ok` label grants one issue the same, rounds included                              |
+| `allow_precommit_config_edits`         | boolean | `false`                                   | §8 step 3: let new proposals change the root `.pre-commit-config.yaml`; the `precommit-edits-ok` label grants one issue the same, rounds included               |
+| `request_review`                       | boolean | `true`                                    | §8 steps 10–11: request, await, report                                                                                                                          |
+| `request_antagonistic_review`          | boolean | `true`                                    | §20.5: ask the review bot after a clean review                                                                                                                  |
+| `antagonistic_repository`              | string  | `lfreleng-actions/github-code-review-bot` | Holds the antagonistic workflow (§20.5)                                                                                                                         |
+| `issues`                               | string  | `''`                                      | Issues to work (§6)                                                                                                                                             |
+| `pull_requests`                        | string  | `''`                                      | Bot pull requests to revise (§20)                                                                                                                               |
+| `revise`                               | boolean | `true`                                    | §20: revise before working new issues                                                                                                                           |
+| `revise_only`                          | boolean | `false`                                   | §6: revise the bot's pull requests with work outstanding                                                                                                        |
+| `outstanding_only`                     | boolean | `false`                                   | §20.6: named pull requests take the scan's tests                                                                                                                |
+| `continues_run`                        | string  | `''`                                      | §20.6: the dispatching run, which must have published                                                                                                           |
+| `inherit_run_parameters`               | boolean | `false`                                   | §20.1: take the run parameters from the named pull request's latest round footer; one pull request alone                                                        |
+| `antagonistic_rounds`                  | string  | `''`                                      | §20.1: antagonistic reviews to allow the named pull requests: `N` more (1-99), `0` no cap, `default` removes a grant; empty keeps theirs. Needs `pull_requests` |
+| `continue_rounds`                      | boolean | `false`                                   | §20.6: the caller dispatches `continue_pull_requests`; the outcome comment says who answers a late maintainer comment                                           |
+| `exclude_repos`                        | string  | `''`                                      | Commas and/or spaces; overrides bundled list                                                                                                                    |
+| `issue_authors`                        | string  | `''`                                      | §6: logins trusted to open and edit issues; empty fails the run                                                                                                 |
+| `only_known_authors`                   | string  | `''`                                      | §6: `false` turns `issue_authors` off; empty or `true` keeps it; else fails                                                                                     |
+| `fork_pool_token_max_days`             | string  | `''`                                      | §10.6: longest token lifetime, 1 to 366 days; empty means 90; else fails                                                                                        |
+| `fork_pool_token_expires`              | string  | `''`                                      | §10.6: recorded token expiry, `YYYY-MM-DD`; a mismatch warns                                                                                                    |
+| `guidance_repository`                  | string  | `<org>/.github`                           | Holds the org `AGENTS.md`                                                                                                                                       |
+| `guidance_ref`                         | string  | `main`                                    | Branch or tag recorded and used                                                                                                                                 |
+| `harden_runner_egress`                 | string  | `block`                                   | Trusted jobs; the author job follows `agent_egress_mode`                                                                                                        |
+| `agent_egress_mode`                    | string  | `''`                                      | §7.5: `block-all`, `allow-list` or audit-o&#110;ly; empty means `allow-list`; else fails                                                                        |
+| `harden_runner_allowlist`              | string  | `''`                                      | Allow-list action coordinate                                                                                                                                    |
+| `harden_runner_supplemental_allowlist` | string  | `''`                                      | Merged with the baseline; required when set                                                                                                                     |
+| `harden_runner_supplemental_unpinned`  | boolean | `false`                                   | Same-org supplemental may omit `@ref`                                                                                                                           |
+| `harden_runner_extra_endpoints`        | string  | `''`                                      | Inline `host[:port]` tokens merged in                                                                                                                           |
+| `github_app_client_id`                 | string  | `''`                                      | Empty limits runs to dry-run                                                                                                                                    |
+| `assets_repository`                    | string  | this repo                                 | Prompt and scripts                                                                                                                                              |
+| `assets_ref`                           | string  | `''`                                      | Resolved to a SHA in select                                                                                                                                     |
 
 <!-- markdownlint-enable MD013 -->
 
@@ -1967,32 +1991,32 @@ run with its tier, `(Fusion high)`, and a dry run. A run that sets
 (§20.1), not the form, so its name claims no tier. GitHub
 truncates a long name, and nothing reads it back.
 
-| Input | Type | Default |
-| ----- | ---- | ------- |
-| `dry_run` | boolean | `false` |
-| `model` | choice | Claude Opus 5.5 |
-| `fusion_auto_model_select` | boolean | `true` |
-| `fusion_tier` | choice | `standard` |
-| `mode` | choice | `pull-requests` |
-| `max_pull_requests` | string | `'10'` |
-| `max_runtime_minutes` | string | `'180'` |
-| `stale_status_minutes` | string | `'8'` |
-| `max_concurrent_agents` | string | `'10'` |
-| `allow_subagents` | boolean | `true` |
-| `include_dotgithub` | boolean | `false` |
-| `load_repo_skills` | boolean | `false` |
-| `allow_workflow_edits` | boolean | `false` |
-| `allow_precommit_config_edits` | boolean | `false` |
-| `request_review` | boolean | `true` |
-| `request_antagonistic_review` | boolean | `true` |
-| `issues` | string | `''` |
-| `pull_requests` | string | `''` |
-| `revise` | boolean | `true` |
-| `revise_only` | boolean | `false` |
-| `outstanding_only` | boolean | `false` |
-| `continues_run` | string | `''` |
-| `inherit_run_parameters` | boolean | `false` |
-| `antagonistic_rounds` | string | `''` |
+| Input                          | Type    | Default         |
+| ------------------------------ | ------- | --------------- |
+| `dry_run`                      | boolean | `false`         |
+| `model`                        | choice  | Claude Opus 5.5 |
+| `fusion_auto_model_select`     | boolean | `true`          |
+| `fusion_tier`                  | choice  | `standard`      |
+| `mode`                         | choice  | `pull-requests` |
+| `max_pull_requests`            | string  | `'10'`          |
+| `max_runtime_minutes`          | string  | `'180'`         |
+| `stale_status_minutes`         | string  | `'8'`           |
+| `max_concurrent_agents`        | string  | `'10'`          |
+| `allow_subagents`              | boolean | `true`          |
+| `include_dotgithub`            | boolean | `false`         |
+| `load_repo_skills`             | boolean | `false`         |
+| `allow_workflow_edits`         | boolean | `false`         |
+| `allow_precommit_config_edits` | boolean | `false`         |
+| `request_review`               | boolean | `true`          |
+| `request_antagonistic_review`  | boolean | `true`          |
+| `issues`                       | string  | `''`            |
+| `pull_requests`                | string  | `''`            |
+| `revise`                       | boolean | `true`          |
+| `revise_only`                  | boolean | `false`         |
+| `outstanding_only`             | boolean | `false`         |
+| `continues_run`                | string  | `''`            |
+| `inherit_run_parameters`       | boolean | `false`         |
+| `antagonistic_rounds`          | string  | `''`            |
 
 The `model` choice shows display names and the caller maps them to
 the identifiers in §10.3. The caller passes `inputs.dry_run`, so a
@@ -2055,13 +2079,13 @@ pass empty, which keeps the pull request's grant.
 
 ### 9.3 Mode and dry-run matrix
 
-| `mode` | `dry_run` | Select | Author | Branch | PR |
-| ------ | --------- | ------ | ------ | ------ | -- |
-| `select` | any | yes | no | no | no |
-| `branches` | true | yes | yes | no | no |
-| `branches` | false | yes | yes | yes | no |
-| `pull-requests` | true | yes | yes | no | no |
-| `pull-requests` | false | yes | yes | yes | yes |
+| `mode`          | `dry_run` | Select | Author | Branch | PR  |
+| --------------- | --------- | ------ | ------ | ------ | --- |
+| `select`        | any       | yes    | no     | no     | no  |
+| `branches`      | true      | yes    | yes    | no     | no  |
+| `branches`      | false     | yes    | yes    | yes    | no  |
+| `pull-requests` | true      | yes    | yes    | no     | no  |
+| `pull-requests` | false     | yes    | yes    | yes    | yes |
 
 Dry-run publishes the verified diff and the composed messages as
 an artifact and in the step summary, which is how the prompt and
@@ -2084,16 +2108,16 @@ OAuth and webhooks stay off. Its permissions:
 
 <!-- markdownlint-disable MD013 -->
 
-| Permission | Level | Used by | For |
-| ---------- | ----- | ------- | --- |
-| Metadata | read | select, publish | Repository listing |
-| Issues | write | select, publish | Scan; one comment per outcome (§8 step 10) |
-| Issue fields | read | select | Priority |
-| Issue types | read | select | Type |
-| Checks | read | select | A revision's failing check runs and their annotations (§20.1); no job logs |
-| Contents | write | publish | Fork sync, branch, commits (fork organisations alone) |
-| Pull requests | write | publish | Open PR, label |
-| Workflows | write | publish | Fork sync over upstream workflow changes; commits that touch `.github/workflows/` (fork organisations alone) |
+| Permission    | Level | Used by         | For                                                                                                          |
+| ------------- | ----- | --------------- | ------------------------------------------------------------------------------------------------------------ |
+| Metadata      | read  | select, publish | Repository listing                                                                                           |
+| Issues        | write | select, publish | Scan; one comment per outcome (§8 step 10)                                                                   |
+| Issue fields  | read  | select          | Priority                                                                                                     |
+| Issue types   | read  | select          | Type                                                                                                         |
+| Checks        | read  | select          | A revision's failing check runs and their annotations (§20.1); no job logs                                   |
+| Contents      | write | publish         | Fork sync, branch, commits (fork organisations alone)                                                        |
+| Pull requests | write | publish         | Open PR, label                                                                                               |
+| Workflows     | write | publish         | Fork sync over upstream workflow changes; commits that touch `.github/workflows/` (fork organisations alone) |
 
 <!-- markdownlint-enable MD013 -->
 
@@ -2117,18 +2141,22 @@ and the mint fails, the publish result's reason reads `could not mint
 a token for <fork>; the App's installation on <fork_org> must cover
 all repositories`, and the step summary says the same.
 
-| Fork organisation | Installed | Actions |
-| ----------------- | --------- | ------- |
-| `lfreleng-bot-forks` | all repositories | disabled |
-| `lfreleng-bot-forks-onap` | all repositories | disabled |
-| `lfreleng-bot-forks-oransc` | all repositories | disabled |
+| Fork organisation                 | Installed        | Actions  |
+| --------------------------------- | ---------------- | -------- |
+| `lfreleng-bot-forks`              | all repositories | disabled |
+| `lfreleng-bot-forks-onap`         | all repositories | disabled |
+| `lfreleng-bot-forks-oransc`       | all repositories | disabled |
 | `lfreleng-bot-forks-opendaylight` | all repositories | disabled |
 
-| Fork-organisation permission | Level | For |
-| ---------------------------- | ----- | --- |
-| Metadata | read | Repository listing |
-| Contents | write | Sync the fork, branch, commits |
-| Workflows | write | Fork sync; commits under `.github/workflows/` |
+<!-- markdownlint-disable MD013 -->
+
+| Fork-organisation permission | Level | For                                           |
+| ---------------------------- | ----- | --------------------------------------------- |
+| Metadata                     | read  | Repository listing                            |
+| Contents                     | write | Sync the fork, branch, commits                |
+| Workflows                    | write | Fork sync; commits under `.github/workflows/` |
+
+<!-- markdownlint-enable MD013 -->
 
 The App holds no Actions permission and no mint requests one: job
 logs stay out of every trusted job (§20.1). Checks: read is a later
@@ -2192,12 +2220,12 @@ directly.
 
 <!-- markdownlint-disable MD013 -->
 
-| Display name | `--model` |
-| ------------ | --------- |
-| Claude Opus 5.5 (default fixed model) | `claude-opus-5.5` |
-| Claude Fable 5.2 | `claude-fable-5.2` |
-| Claude Sonnet 5.5 | `claude-sonnet-5.5` |
-| GPT-6 Astra | `gpt-6-astra` |
+| Display name                          | `--model`           |
+| ------------------------------------- | ------------------- |
+| Claude Opus 5.5 (default fixed model) | `claude-opus-5.5`   |
+| Claude Fable 5.2                      | `claude-fable-5.2`  |
+| Claude Sonnet 5.5                     | `claude-sonnet-5.5` |
+| GPT-6 Astra                           | `gpt-6-astra`       |
 
 <!-- markdownlint-enable MD013 -->
 
@@ -2535,13 +2563,13 @@ and the schedule cannot race to post twice.
 
 <!-- markdownlint-disable MD013 -->
 
-| Artifact | Producer | Content | Retention |
-| -------- | -------- | ------- | --------- |
-| `monkey-evidence-<ns>` | select | `selection.json`, `matrix.json`, `agents.md`, summary | 7 days |
-| `monkey-proposal-<ns>-<key>` | author | bundle, manifest, usage | 7 days |
-| `monkey-session-<ns>-<key>-<attempt>` | author | CLI logs, prompt, share summary | 7 days |
-| `monkey-result-<ns>-<key>-<attempt>` | publish | `check.json`, `result.json`, summary | 90 days |
-| `code-monkey-<ns>-<attempt>` | report | `report.md`, `report.json` | 90 days |
+| Artifact                              | Producer | Content                                               | Retention |
+| ------------------------------------- | -------- | ----------------------------------------------------- | --------- |
+| `monkey-evidence-<ns>`                | select   | `selection.json`, `matrix.json`, `agents.md`, summary | 7 days    |
+| `monkey-proposal-<ns>-<key>`          | author   | bundle, manifest, usage                               | 7 days    |
+| `monkey-session-<ns>-<key>-<attempt>` | author   | CLI logs, prompt, share summary                       | 7 days    |
+| `monkey-result-<ns>-<key>-<attempt>`  | publish  | `check.json`, `result.json`, summary                  | 90 days   |
+| `code-monkey-<ns>-<attempt>`          | report   | `report.md`, `report.json`                            | 90 days   |
 
 <!-- markdownlint-enable MD013 -->
 
@@ -2556,32 +2584,32 @@ conflicts while producer artifacts survive.
 
 <!-- markdownlint-disable MD013 -->
 
-| Failure | Effect | Mitigation |
-| ------- | ------ | ---------- |
-| Agent times out | No proposal artifact | Publisher records `author-failed`; issue eligible next run |
-| Agent abstains | Manifest says why | Recorded; publisher comments the reason on the issue (§8 step 8) |
-| Hooks need network the runner blocks | Agent cannot pass gates | The bot list covers the toolchains; an operator sets `CODE_MONKEY_EGRESS_MODE` to audit-o&#110;ly to diagnose (§7.5) |
-| Task needs `sudo` or containers (an image build, a loop mount) in a target without the marker | Runner refuses both; the step cannot run | Prompt tells the agent not to work around it: it abstains, or leaves the step out and says so, naming `.enable-sudo-and-containers`; a maintainer adds the marker to the default branch where the repository needs it (§4.1, §7.3) |
-| `main` moves after selection | Branch created at old base | GitHub reports mergeability; reviewer rebases or agent retries later |
-| Target repository renamed | Its fork keeps the old name, so the by-name lookups miss it | The forks job finds the fork by parent and renames it after the target (§4.3 step 1); selection reads the old name until that job runs |
-| Fork pool token absent, expired or too broad | The forks job makes and renames no fork; a target without its fork fails its publish, naming the forks job | The job warns when the secret is absent or expires within 21 days, and fails naming the scopes, the expiry or the lifetime limit otherwise; the scheduled expiry check posts to Slack from 7 days out; existing forks keep working; restore the token (§10.6) |
-| Diff adds or edits an executable file, symlink or submodule, or changes a mode | Publish refused | Agent leaves such files untouched, checks every commit with `git log --raw` before the manifest, and abstains naming the file when it cannot avoid one (§5, §7.3) |
-| A revision's branch moves or vanishes after selection | Round's input is stale | Author job stands down with a `::warning::` and an `abstain` manifest; no session, run stays green (§20.2) |
-| Two runs overlap | A wasted session on one target; never a second pull request | Caller concurrency group for scans; named-issue dispatches lock per run; the selector skips targets another active run selected and waits for an older run still selecting (§6 "Overlapping runs"), failing open; the publisher re-reads the issue and the branch's pull requests before any write (§8 step 8), so a run that loses the race publishes nothing |
-| Model PAT expired | Every agent fails at start | Prefix guard cannot detect; rotation owner (§10.2) |
-| Runaway spend | Long sessions in parallel | `max_runtime_minutes` × `max_concurrent_agents` bounds wall-clock; usage report per run |
-| Bundle forged by agent | Publisher replays attacker commits | Provenance by artifact ID; policy checks; per-repo token; human review |
-| Proposal uploaded by one author entry under another's name | Published under the other entry's issue, branch and grants | The publisher accepts the id and digest the key's own author job vouched for in a notice on its check run, and nothing else; a proposal it refuses records `author-failed` (§8 step 1) |
-| Selection evidence forged by an author job | A later run skips work it should do | Evidence counts when a select job vouches for it in a notice on its own check run; the check disregards anything else with a warning (§6 "Overlapping runs") |
-| Bot commits fail DCO check | PR blocked | Trailer matches the API author identity (§5); rollout step 2 confirms against DCOAPP |
-| Copilot ignores the App's review request | No review arrives | The review token asks instead (§10.4); without it, or when it lapses, the read-back of the issue's events shows the refusal, recorded as a warning, a `::warning` annotation on the run, the credential's name in the log and `pending (not requested)` (§8 steps 10–11) |
-| Transient GitHub `5xx` during the review wait | None beyond a later poll | The wait repeats the read at the next poll within the same deadline (§8 step 11); one line in `result.json` `warnings` counts the retries and names the last error. A wait spent on them is `pending` and the checks `unknown`, never clean or passing |
-| Review never arrives within the wait | Verdict `pending` | Reported as pending, never clean; a maintainer requests one by hand |
-| The request for an antagonistic review fails (a rate limit, an outage) | No review bot run starts; the issue comment already says the workflow asked for the review | The step tries a dispatch GitHub refused (HTTP 4xx) on up to four passes over 315 seconds (§20.5); a nominee that never goes is an error annotation, appears in the job's `notices` output as kind `failed` and turns the run red; the `antagonistic-notice` job then comments on that pull request, once per head and kind, while its head is still the one the request was for (§20.5). Any other failure may have started a run, so the step never sends it again: an error annotation, an `uncertain` summary line, an entry of kind `uncertain` whose notice says the request may not have arrived, and a red run |
-| A check fails at harden-runner's egress agent (a transient resolver failure, the agent reverting at job start) | The run fails before the job's own steps, saying nothing of the change | Classified `infrastructure` from its failure-level annotation (§8 step 11): no revision round, no withheld nomination, reported apart as needing a re-run; a repository that fakes the wording can at most make its own failure spend nothing (§20.1) |
-| A status service (pre-commit.ci) queues for hours and never reports | A pending status holds the head unsettled: the wait runs out and the scan reads `checks still running` round after round | A listed context pending past `stale_status_minutes` is stale (§13.1): not waited for, not failing, named in the record, the comment and the report; the next round runs the hooks itself |
-| A session misreads its own failing hook run (a pipeline's status taken for the hook's, a hook that always fails on the runner hiding one that newly fails) | Proposal publishes on hooks that did not pass; the exit code shows in the collapsed provenance table alone | The prompts say how to take a check's exit status, read a failure whole and exclude a hook the runner cannot run by id (§7.3). A `proposed` manifest whose last hook run did not exit 0 stays `proposed`, gains a line after the provenance block (§8 step 9) and a `warnings` line in `check.json` and `result.json`, which the report shows (§18.2, §18.3) |
-| Head's checks fail, or never settle within the wait | Published pull request carries red or unfinished CI | Recorded as `checks`, never a gate: a `::warning` annotation, a sentence in the issue comment, and the report; a later round, continued or dispatched, picks the failures up (§8 step 11, §20.1). A read that fails or a head that moves records `unknown` |
+| Failure                                                                                                                                                    | Effect                                                                                                                   | Mitigation                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Agent times out                                                                                                                                            | No proposal artifact                                                                                                     | Publisher records `author-failed`; issue eligible next run                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Agent abstains                                                                                                                                             | Manifest says why                                                                                                        | Recorded; publisher comments the reason on the issue (§8 step 8)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Hooks need network the runner blocks                                                                                                                       | Agent cannot pass gates                                                                                                  | The bot list covers the toolchains; an operator sets `CODE_MONKEY_EGRESS_MODE` to audit-o&#110;ly to diagnose (§7.5)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| Task needs `sudo` or containers (an image build, a loop mount) in a target without the marker                                                              | Runner refuses both; the step cannot run                                                                                 | Prompt tells the agent not to work around it: it abstains, or leaves the step out and says so, naming `.enable-sudo-and-containers`; a maintainer adds the marker to the default branch where the repository needs it (§4.1, §7.3)                                                                                                                                                                                                                                                                                                                                                                                     |
+| `main` moves after selection                                                                                                                               | Branch created at old base                                                                                               | GitHub reports mergeability; reviewer rebases or agent retries later                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| Target repository renamed                                                                                                                                  | Its fork keeps the old name, so the by-name lookups miss it                                                              | The forks job finds the fork by parent and renames it after the target (§4.3 step 1); selection reads the old name until that job runs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Fork pool token absent, expired or too broad                                                                                                               | The forks job makes and renames no fork; a target without its fork fails its publish, naming the forks job               | The job warns when the secret is absent or expires within 21 days, and fails naming the scopes, the expiry or the lifetime limit otherwise; the scheduled expiry check posts to Slack from 7 days out; existing forks keep working; restore the token (§10.6)                                                                                                                                                                                                                                                                                                                                                          |
+| Diff adds or edits an executable file, symlink or submodule, or changes a mode                                                                             | Publish refused                                                                                                          | Agent leaves such files untouched, checks every commit with `git log --raw` before the manifest, and abstains naming the file when it cannot avoid one (§5, §7.3)                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| A revision's branch moves or vanishes after selection                                                                                                      | Round's input is stale                                                                                                   | Author job stands down with a `::warning::` and an `abstain` manifest; no session, run stays green (§20.2)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Two runs overlap                                                                                                                                           | A wasted session on one target; never a second pull request                                                              | Caller concurrency group for scans; named-issue dispatches lock per run; the selector skips targets another active run selected and waits for an older run still selecting (§6 "Overlapping runs"), failing open; the publisher re-reads the issue and the branch's pull requests before any write (§8 step 8), so a run that loses the race publishes nothing                                                                                                                                                                                                                                                         |
+| Model PAT expired                                                                                                                                          | Every agent fails at start                                                                                               | Prefix guard cannot detect; rotation owner (§10.2)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Runaway spend                                                                                                                                              | Long sessions in parallel                                                                                                | `max_runtime_minutes` × `max_concurrent_agents` bounds wall-clock; usage report per run                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Bundle forged by agent                                                                                                                                     | Publisher replays attacker commits                                                                                       | Provenance by artifact ID; policy checks; per-repo token; human review                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Proposal uploaded by one author entry under another's name                                                                                                 | Published under the other entry's issue, branch and grants                                                               | The publisher accepts the id and digest the key's own author job vouched for in a notice on its check run, and nothing else; a proposal it refuses records `author-failed` (§8 step 1)                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Selection evidence forged by an author job                                                                                                                 | A later run skips work it should do                                                                                      | Evidence counts when a select job vouches for it in a notice on its own check run; the check disregards anything else with a warning (§6 "Overlapping runs")                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Bot commits fail DCO check                                                                                                                                 | PR blocked                                                                                                               | Trailer matches the API author identity (§5); rollout step 2 confirms against DCOAPP                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| Copilot ignores the App's review request                                                                                                                   | No review arrives                                                                                                        | The review token asks instead (§10.4); without it, or when it lapses, the read-back of the issue's events shows the refusal, recorded as a warning, a `::warning` annotation on the run, the credential's name in the log and `pending (not requested)` (§8 steps 10–11)                                                                                                                                                                                                                                                                                                                                               |
+| Transient GitHub `5xx` during the review wait                                                                                                              | None beyond a later poll                                                                                                 | The wait repeats the read at the next poll within the same deadline (§8 step 11); one line in `result.json` `warnings` counts the retries and names the last error. A wait spent on them is `pending` and the checks `unknown`, never clean or passing                                                                                                                                                                                                                                                                                                                                                                 |
+| Review never arrives within the wait                                                                                                                       | Verdict `pending`                                                                                                        | Reported as pending, never clean; a maintainer requests one by hand                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| The request for an antagonistic review fails (a rate limit, an outage)                                                                                     | No review bot run starts; the issue comment already says the workflow asked for the review                               | The step tries a dispatch GitHub refused (HTTP 4xx) on up to four passes over 315 seconds (§20.5); a nominee that never goes is an error annotation, appears in the job's `notices` output as kind `failed` and turns the run red; the `antagonistic-notice` job then comments on that pull request, once per head and kind, while its head is still the one the request was for (§20.5). Any other failure may have started a run, so the step never sends it again: an error annotation, an `uncertain` summary line, an entry of kind `uncertain` whose notice says the request may not have arrived, and a red run |
+| A check fails at harden-runner's egress agent (a transient resolver failure, the agent reverting at job start)                                             | The run fails before the job's own steps, saying nothing of the change                                                   | Classified `infrastructure` from its failure-level annotation (§8 step 11): no revision round, no withheld nomination, reported apart as needing a re-run; a repository that fakes the wording can at most make its own failure spend nothing (§20.1)                                                                                                                                                                                                                                                                                                                                                                  |
+| A status service (pre-commit.ci) queues for hours and never reports                                                                                        | A pending status holds the head unsettled: the wait runs out and the scan reads `checks still running` round after round | A listed context pending past `stale_status_minutes` is stale (§13.1): not waited for, not failing, named in the record, the comment and the report; the next round runs the hooks itself                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| A session misreads its own failing hook run (a pipeline's status taken for the hook's, a hook that always fails on the runner hiding one that newly fails) | Proposal publishes on hooks that did not pass; the exit code shows in the collapsed provenance table alone               | The prompts say how to take a check's exit status, read a failure whole and exclude a hook the runner cannot run by id (§7.3). A `proposed` manifest whose last hook run did not exit 0 stays `proposed`, gains a line after the provenance block (§8 step 9) and a `warnings` line in `check.json` and `result.json`, which the report shows (§18.2, §18.3)                                                                                                                                                                                                                                                           |
+| Head's checks fail, or never settle within the wait                                                                                                        | Published pull request carries red or unfinished CI                                                                      | Recorded as `checks`, never a gate: a `::warning` annotation, a sentence in the issue comment, and the report; a later round, continued or dispatched, picks the failures up (§8 step 11, §20.1). A read that fails or a head that moves records `unknown`                                                                                                                                                                                                                                                                                                                                                             |
 
 <!-- markdownlint-enable MD013 -->
 
@@ -2771,24 +2799,24 @@ The questions the first draft left open, and how they closed:
 
 <!-- markdownlint-disable MD013 -->
 
-| Question | Decision |
-| -------- | -------- |
-| Model identifiers | Checked live against the pinned CLI; §10.3 |
-| Where bot branches live | Bot fork organisations, never the target (§4.3); CI on agent code runs as an outside contribution |
-| Mode changes and symlinks | Reject; agent banners the human follow-up in the PR body (§5, §7.3). Unsigned commits are unmergeable and create work |
-| Payload cap | 4 MiB added, 512 KiB per binary; rollout confirms (§5) |
-| Pre-commit config edits | Off by default for new proposals; `allow_precommit_config_edits` turns them on for the run, the `precommit-edits-ok` label for one issue. A revision round leaves `.pre-commit-config.yaml` alone unless its pull request already changes it or its issue carries the label. The provenance block flags every such change and names the label that granted it (§8 step 3) |
-| Workflow edits | Off by default for new proposals; `allow_workflow_edits` turns them on for the run, the `workflow-edits-ok` label for one issue. A revision round changes no workflow file beyond those its pull request already changes unless its issue carries the label. App holds `workflows: write`, granted to every fork mint (§8 step 3, §10.1) |
-| Assigned issues | No scan, so no assignee filter; an operator who names an assigned issue works it (§6) |
-| Sub-agent tool | `task`; agent-definition tools denied alongside (§7.2) |
-| Skills from the checkout | Off by default; `load_repo_skills` for a repository a maintainer has read (§7.2) |
-| Issue feedback | One comment per outcome via a comment-step token; no labelling, which stays with triage (§8 step 8). GitHub has no permission that stops at comments |
-| Trigger | Operator dispatch naming issues, pull requests or `revise_only`, plus the continuation (§20.6). This change removed the weekday cron, the `revise_only` slot that ran every hour, the Slack digest and the new-issue scan: the proof of concept showed the pipeline can run with no operator, and unattended operation stops before a security hardening pass over the whole pipeline, so new work starts when an operator names it and at no other time. A pull request whose continuation ends with work still arriving waits for an operator's `revise_only` dispatch (§11). Dispatch from triage is a later option (§16) |
-| DCO | DCOAPP today, a pre-commit lint soon. The trailer matches the API commit's author identity (§5) |
-| Co-author trailer | Copilot, the assistant, for every supported model prefix in `config/coauthors.json` (§10.3) |
-| Comments in the packet | `OWNER` and `MEMBER` authors, bounded by count and bytes (§6) |
-| Private repositories | Out of scope for v1 (§2, §16) |
-| Who requests the Copilot review | A maintainer's PAT with a Copilot seat, held by the request step alone; reviews bill to that seat (§10.4, item 4 below) |
+| Question                        | Decision                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Model identifiers               | Checked live against the pinned CLI; §10.3                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| Where bot branches live         | Bot fork organisations, never the target (§4.3); CI on agent code runs as an outside contribution                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Mode changes and symlinks       | Reject; agent banners the human follow-up in the PR body (§5, §7.3). Unsigned commits are unmergeable and create work                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Payload cap                     | 4 MiB added, 512 KiB per binary; rollout confirms (§5)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Pre-commit config edits         | Off by default for new proposals; `allow_precommit_config_edits` turns them on for the run, the `precommit-edits-ok` label for one issue. A revision round leaves `.pre-commit-config.yaml` alone unless its pull request already changes it or its issue carries the label. The provenance block flags every such change and names the label that granted it (§8 step 3)                                                                                                                                                                                                                                                    |
+| Workflow edits                  | Off by default for new proposals; `allow_workflow_edits` turns them on for the run, the `workflow-edits-ok` label for one issue. A revision round changes no workflow file beyond those its pull request already changes unless its issue carries the label. App holds `workflows: write`, granted to every fork mint (§8 step 3, §10.1)                                                                                                                                                                                                                                                                                     |
+| Assigned issues                 | No scan, so no assignee filter; an operator who names an assigned issue works it (§6)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Sub-agent tool                  | `task`; agent-definition tools denied alongside (§7.2)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Skills from the checkout        | Off by default; `load_repo_skills` for a repository a maintainer has read (§7.2)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Issue feedback                  | One comment per outcome via a comment-step token; no labelling, which stays with triage (§8 step 8). GitHub has no permission that stops at comments                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Trigger                         | Operator dispatch naming issues, pull requests or `revise_only`, plus the continuation (§20.6). This change removed the weekday cron, the `revise_only` slot that ran every hour, the Slack digest and the new-issue scan: the proof of concept showed the pipeline can run with no operator, and unattended operation stops before a security hardening pass over the whole pipeline, so new work starts when an operator names it and at no other time. A pull request whose continuation ends with work still arriving waits for an operator's `revise_only` dispatch (§11). Dispatch from triage is a later option (§16) |
+| DCO                             | DCOAPP today, a pre-commit lint soon. The trailer matches the API commit's author identity (§5)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Co-author trailer               | Copilot, the assistant, for every supported model prefix in `config/coauthors.json` (§10.3)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Comments in the packet          | `OWNER` and `MEMBER` authors, bounded by count and bytes (§6)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Private repositories            | Out of scope for v1 (§2, §16)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Who requests the Copilot review | A maintainer's PAT with a Copilot seat, held by the request step alone; reviews bill to that seat (§10.4, item 4 below)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
 <!-- markdownlint-enable MD013 -->
 
@@ -3419,16 +3447,20 @@ is the select job's own `count`, the length of the trusted matrix,
 checked there as digits; `antagonistic_pull_requests` is the
 antagonistic job's `requested`, the nominees it dispatched (§20.5):
 
-| Output | Value |
-| ------ | ----- |
-| `pull_requests` | Single-line JSON array of URLs, in report order |
-| `pull_request_count` | The array's length, as a string |
-| `unmergeable_pull_requests` | Those whose head conflicts (§8 step 11) |
-| `failing_check_pull_requests` | Those with failing checks (§8 step 11) |
-| `selected_count` | Entries selected, issues and revisions, as a string |
-| `antagonistic_pull_requests` | `owner/repo#N` of each request (§20.5) |
-| `continue_pull_requests` | `owner/repo#N` of each to continue (§20.6) |
-| `run_parameters` | The run's parameters as JSON (§20.1, §20.6) |
+<!-- markdownlint-disable MD013 -->
+
+| Output                        | Value                                               |
+| ----------------------------- | --------------------------------------------------- |
+| `pull_requests`               | Single-line JSON array of URLs, in report order     |
+| `pull_request_count`          | The array's length, as a string                     |
+| `unmergeable_pull_requests`   | Those whose head conflicts (§8 step 11)             |
+| `failing_check_pull_requests` | Those with failing checks (§8 step 11)              |
+| `selected_count`              | Entries selected, issues and revisions, as a string |
+| `antagonistic_pull_requests`  | `owner/repo#N` of each request (§20.5)              |
+| `continue_pull_requests`      | `owner/repo#N` of each to continue (§20.6)          |
+| `run_parameters`              | The run's parameters as JSON (§20.1, §20.6)         |
+
+<!-- markdownlint-enable MD013 -->
 
 Outside a live `pull-requests` run, `continue_pull_requests` is
 always `[]`.

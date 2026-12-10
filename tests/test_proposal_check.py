@@ -1038,7 +1038,6 @@ class ManifestIdentityContracts(unittest.TestCase):
             check=False,
         )
 
-    @unittest.expectedFailure
     def test_exact_identity_passes_and_mismatches_are_field_only(self) -> None:
         """Typed issue identity and each remaining field are checked safely."""
         with tempfile.TemporaryDirectory() as holder:
@@ -1063,6 +1062,7 @@ class ManifestIdentityContracts(unittest.TestCase):
             manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
             before = packet.read_bytes(), manifest_path.read_bytes()
             self.assertEqual(self.invoke("check", packet, manifest_path).returncode, 0)
+            self.assertEqual((packet.read_bytes(), manifest_path.read_bytes()), before)
             wrong_documents = (
                 ("issue", 40, "issue"),
                 ("issue", 214, "issue"),
@@ -1078,11 +1078,21 @@ class ManifestIdentityContracts(unittest.TestCase):
                     changed = dict(manifest)
                     changed[field] = value
                     manifest_path.write_text(json.dumps(changed), encoding="utf-8")
+                    unchanged = packet.read_bytes(), manifest_path.read_bytes()
                     result = self.invoke("check", packet, manifest_path)
                     self.assertEqual(result.returncode, 1)
                     self.assertIn(diagnostic, result.stdout)
                     self.assertNotIn("untrusted", result.stdout + result.stderr)
                     self.assertNotIn("untrusted document prose", result.stdout)
+                    self.assertEqual(
+                        (packet.read_bytes(), manifest_path.read_bytes()), unchanged
+                    )
+            packet_data["number"] = 1
+            packet.write_text(json.dumps(packet_data), encoding="utf-8")
+            changed = dict(manifest)
+            changed["issue"] = True
+            manifest_path.write_text(json.dumps(changed), encoding="utf-8")
+            self.assertEqual(self.invoke("check", packet, manifest_path).returncode, 1)
             for field in ("repository", "issue", "branch", "base_sha"):
                 with self.subTest(missing=field):
                     changed = dict(manifest)
@@ -1095,7 +1105,6 @@ class ManifestIdentityContracts(unittest.TestCase):
             manifest_path.write_bytes(before[1])
             self.assertEqual((packet.read_bytes(), manifest_path.read_bytes()), before)
 
-    @unittest.expectedFailure
     def test_revision_base_and_all_outcomes_are_checked(self) -> None:
         """Only revisions permit rebase_sha; outcomes do not bypass identity."""
         with tempfile.TemporaryDirectory() as holder:
@@ -1130,7 +1139,6 @@ class ManifestIdentityContracts(unittest.TestCase):
             manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
             self.assertEqual(self.invoke("check", packet, manifest_path).returncode, 1)
 
-    @unittest.expectedFailure
     def test_bad_inputs_and_packet_numbers_have_input_error_status(self) -> None:
         """Malformed files, packet identities and marker counts fail as input."""
         with tempfile.TemporaryDirectory() as holder:
@@ -1157,6 +1165,33 @@ class ManifestIdentityContracts(unittest.TestCase):
                         encoding="utf-8",
                     )
                     document.write_text(json.dumps(good_manifest), encoding="utf-8")
+                    self.assertEqual(
+                        self.invoke("check", packet, document).returncode, 2
+                    )
+            packet.write_text(
+                json.dumps(
+                    {
+                        key: value
+                        for key, value in good_packet.items()
+                        if key != "number"
+                    }
+                ),
+                encoding="utf-8",
+            )
+            document.write_text(json.dumps(good_manifest), encoding="utf-8")
+            self.assertEqual(self.invoke("check", packet, document).returncode, 2)
+            for field, invalid in (
+                ("repository", ""),
+                ("branch", " "),
+                ("base_sha", "not-a-sha"),
+                ("task", "pull_request"),
+                ("rebase_sha", "not-a-sha"),
+            ):
+                with self.subTest(packet_field=field):
+                    changed = {**good_packet, field: invalid}
+                    if field == "rebase_sha":
+                        changed["task"] = "revise"
+                    packet.write_text(json.dumps(changed), encoding="utf-8")
                     self.assertEqual(
                         self.invoke("check", packet, document).returncode, 2
                     )
@@ -1199,6 +1234,45 @@ class ManifestIdentityContracts(unittest.TestCase):
             ):
                 template.write_text(content, encoding="utf-8")
                 self.assertEqual(self.invoke("render", packet, template).returncode, 2)
+
+    def test_render_preserves_all_template_line_ending_bytes(self) -> None:
+        """Rendering changes only the marker, including with CR and CRLF."""
+        with tempfile.TemporaryDirectory() as holder:
+            root = Path(holder)
+            packet = root / "issue.json"
+            template = root / "prompt.md"
+            packet.write_text(
+                json.dumps(
+                    {
+                        "repository": "owner/repo",
+                        "number": 213,
+                        "branch": "code-monkey/issue-213",
+                        "base_sha": "a" * 40,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            source = b'first\r\n"issue": "__CODE_MONKEY_ISSUE_NUMBER__"\rlast\n'
+            template.write_bytes(source)
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(self.HELPER),
+                    "render",
+                    str(packet),
+                    str(template),
+                ],
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                result.stdout,
+                source.replace(
+                    b'"__CODE_MONKEY_ISSUE_NUMBER__"',
+                    b"213",
+                ),
+            )
 
 
 class ReasonBoundTest(GitCase):
