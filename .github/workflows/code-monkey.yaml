@@ -1471,7 +1471,8 @@ jobs:
           MOVED: "${{ steps.fetch-branch.outputs.moved }}"
         run: |
           mkdir -p artefacts
-          jq -e --arg key "$KEY" '.issues[] | select(.key == $key)' \
+          jq -e --arg key "$KEY" --arg task "$TASK" \
+            '.issues[] | select(.key == $key) | . + {task: $task}' \
             evidence/selection.json > artefacts/issue.json
           # A placeholder, not the App: the publisher replaces every
           # *-by trailer, and the bot's own sign-off is too long for a
@@ -1512,6 +1513,7 @@ jobs:
           SUDO_AND_CONTAINERS: "${{ matrix.sudo_and_containers }}"
         run: |
           artefacts="$(pwd)/artefacts"
+          assets="$(pwd)/monkey-assets"
           cp evidence/agents.md "$artefacts/agents.md"
           local_stub='absent'
           if [ -f workspace/AGENTS.md ]; then
@@ -1522,11 +1524,17 @@ jobs:
             revise) prompt=monkey-assets/prompt/revise.md ;;
             *) echo "::error::no prompt for task $TASK"; exit 1 ;;
           esac
+          ISSUE_NUMBER="$(jq -er 'if (.number | type) == "number"
+            and (.number | floor) == .number and .number > 0
+            then .number else error("invalid issue number") end' \
+            "$artefacts/issue.json")"
           # shellcheck disable=SC2016  # literal backticks for markdown
           {
-            cat "$prompt"
+            python3 "$assets/scripts/manifest_identity.py" \
+              render "$artefacts/issue.json" "$prompt"
             printf '\n## Runtime context\n\n'
             printf -- '- repository: `%s`\n' "$REPOSITORY"
+            printf -- '- issue: #%s (manifest.issue)\n' "$ISSUE_NUMBER"
             printf -- '- base_sha: `%s`\n' "$BASE_SHA"
             if [ "$TASK" = revise ]; then
               printf -- '- rebase_sha: `%s`\n' "$REBASE_SHA"
@@ -1571,6 +1579,10 @@ jobs:
             # chain; advice to the agent, read by no later job.
             printf -- '- commit message check: `python3 %s/%s <base>`\n' \
               "$(pwd)" monkey-assets/scripts/message_check.py
+            printf -- '- manifest identity check: `python3 '
+            printf -- '%s/scripts/manifest_identity.py check ' "$assets"
+            printf -- '%s/issue.json %s/manifest.json`\n' \
+              "$artefacts" "$artefacts"
           } > artefacts/prompt.md
 
       - name: 'Run coding agent (Copilot)'
@@ -1595,7 +1607,7 @@ jobs:
           esac
           artefacts="$(pwd)/artefacts"
           # The CLI refuses a path outside its granted directories, so
-          # the message check the runtime context names needs this one.
+          # the local checks the runtime context names need this one.
           scripts="$(pwd)/monkey-assets/scripts"
           mkdir -p "$artefacts/copilot-logs"
           prompt="$(cat "$artefacts/prompt.md")"

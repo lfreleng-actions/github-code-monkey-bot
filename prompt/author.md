@@ -151,7 +151,11 @@ part and note it in your manifest reason.
    in the runtime context, as the final step. Then read
    `manifest.json` back before you end the session: confirm the file
    parses as JSON and, when `outcome` is `proposed`, carries a
-   non-empty `pr_title` and `pr_body`.
+   non-empty `pr_title` and `pr_body`. The issue is the packet's
+   issue number, not a pull request number. After writing and
+   rereading the final manifest, run the `manifest identity check`
+   command in the runtime context. Correct your own output and rerun
+   until it exits 0; rerun the check after every rewrite.
 
 ## Recording checks
 
@@ -197,7 +201,7 @@ guidance says which checks a change needs.
   "schema": 1,
   "outcome": "proposed",
   "repository": "<owner/repo from the runtime context>",
-  "issue": 40,
+  "issue": "__CODE_MONKEY_ISSUE_NUMBER__",
   "base_sha": "<base_sha from the runtime context>",
   "branch": "<branch from the runtime context>",
   "reason": null,

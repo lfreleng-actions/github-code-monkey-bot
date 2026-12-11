@@ -1009,11 +1009,270 @@ class OutcomeIdentityTest(GitCase):
     """Every manifest outcome must name the selected issue."""
 
     def test_mismatched_abstention_is_rejected(self) -> None:
-        """An abstention for another issue does not land on this one."""
-        self.fixture.manifest(outcome="abstain", reason="no", issue=99)
+        """A wrong issue is rejected independently of the author-side helper."""
+        self.fixture.manifest(outcome="abstain", reason="no", issue=40)
         check = self.fixture.run()
         self.assertEqual(check.verdict, "rejected")
         self.assertTrue(any("issue" in r for r in check.reasons), check.reasons)
+
+
+class ManifestIdentityContracts(unittest.TestCase):
+    """The author-side helper gives read-only identity feedback."""
+
+    HELPER = Path(__file__).resolve().parents[1] / "scripts" / "manifest_identity.py"
+
+    def invoke(
+        self, mode: str, packet: Path, document: Path
+    ) -> subprocess.CompletedProcess[str]:
+        """Run the actual helper without a network or repository credential."""
+        return subprocess.run(
+            [
+                sys.executable,
+                str(self.HELPER),
+                mode,
+                str(packet),
+                str(document),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_exact_identity_passes_and_mismatches_are_field_only(self) -> None:
+        """Typed issue identity and each remaining field are checked safely."""
+        with tempfile.TemporaryDirectory() as holder:
+            root = Path(holder)
+            packet = root / "issue.json"
+            manifest_path = root / "manifest.json"
+            packet_data: dict[str, Any] = {
+                "repository": "owner/repo",
+                "number": 213,
+                "branch": "code-monkey/issue-213",
+                "base_sha": "a" * 40,
+            }
+            manifest: dict[str, Any] = {
+                "repository": "owner/repo",
+                "issue": 213,
+                "branch": "code-monkey/issue-213",
+                "base_sha": "a" * 40,
+                "outcome": "proposed",
+                "pr_body": "untrusted document prose",
+            }
+            packet.write_text(json.dumps(packet_data), encoding="utf-8")
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            before = packet.read_bytes(), manifest_path.read_bytes()
+            self.assertEqual(self.invoke("check", packet, manifest_path).returncode, 0)
+            self.assertEqual((packet.read_bytes(), manifest_path.read_bytes()), before)
+            wrong_documents = (
+                ("issue", 40, "issue"),
+                ("issue", 214, "issue"),
+                ("issue", True, "issue"),
+                ("issue", 213.0, "issue"),
+                ("issue", "213", "issue"),
+                ("repository", "untrusted repository value", "repository"),
+                ("branch", "untrusted branch value", "branch"),
+                ("base_sha", "untrusted base value", "base_sha"),
+            )
+            for field, value, diagnostic in wrong_documents:
+                with self.subTest(field=field, value=value):
+                    changed = dict(manifest)
+                    changed[field] = value
+                    manifest_path.write_text(json.dumps(changed), encoding="utf-8")
+                    unchanged = packet.read_bytes(), manifest_path.read_bytes()
+                    result = self.invoke("check", packet, manifest_path)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(diagnostic, result.stdout)
+                    self.assertNotIn("untrusted", result.stdout + result.stderr)
+                    self.assertNotIn("untrusted document prose", result.stdout)
+                    self.assertEqual(
+                        (packet.read_bytes(), manifest_path.read_bytes()), unchanged
+                    )
+            packet_data["number"] = 1
+            packet.write_text(json.dumps(packet_data), encoding="utf-8")
+            changed = dict(manifest)
+            changed["issue"] = True
+            manifest_path.write_text(json.dumps(changed), encoding="utf-8")
+            self.assertEqual(self.invoke("check", packet, manifest_path).returncode, 1)
+            for field in ("repository", "issue", "branch", "base_sha"):
+                with self.subTest(missing=field):
+                    changed = dict(manifest)
+                    del changed[field]
+                    manifest_path.write_text(json.dumps(changed), encoding="utf-8")
+                    result = self.invoke("check", packet, manifest_path)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(field, result.stdout)
+            packet.write_bytes(before[0])
+            manifest_path.write_bytes(before[1])
+            self.assertEqual((packet.read_bytes(), manifest_path.read_bytes()), before)
+
+    def test_revision_base_and_all_outcomes_are_checked(self) -> None:
+        """Only revisions permit rebase_sha; outcomes do not bypass identity."""
+        with tempfile.TemporaryDirectory() as holder:
+            root = Path(holder)
+            packet = root / "issue.json"
+            manifest_path = root / "manifest.json"
+            packet_data: dict[str, Any] = {
+                "repository": "owner/repo",
+                "number": 213,
+                "branch": "code-monkey/issue-213",
+                "base_sha": "a" * 40,
+                "rebase_sha": "b" * 40,
+                "task": "revise",
+            }
+            manifest: dict[str, Any] = {
+                "repository": "owner/repo",
+                "issue": 213,
+                "branch": "code-monkey/issue-213",
+                "base_sha": "b" * 40,
+            }
+            packet.write_text(json.dumps(packet_data), encoding="utf-8")
+            for outcome in ("proposed", "abstain", "handoff"):
+                with self.subTest(outcome=outcome):
+                    manifest["outcome"] = outcome
+                    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+                    self.assertEqual(
+                        self.invoke("check", packet, manifest_path).returncode, 0
+                    )
+            packet_data.pop("rebase_sha")
+            packet_data.pop("task")
+            packet.write_text(json.dumps(packet_data), encoding="utf-8")
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            self.assertEqual(self.invoke("check", packet, manifest_path).returncode, 1)
+
+    def test_bad_inputs_and_packet_numbers_have_input_error_status(self) -> None:
+        """Malformed files, packet identities and marker counts fail as input."""
+        with tempfile.TemporaryDirectory() as holder:
+            root = Path(holder)
+            packet = root / "issue.json"
+            document = root / "manifest.json"
+            template = root / "prompt.md"
+            good_packet: dict[str, Any] = {
+                "repository": "owner/repo",
+                "number": 213,
+                "branch": "code-monkey/issue-213",
+                "base_sha": "a" * 40,
+            }
+            good_manifest: dict[str, Any] = {
+                "repository": "owner/repo",
+                "issue": 213,
+                "branch": "code-monkey/issue-213",
+                "base_sha": "a" * 40,
+            }
+            for bad_number in (True, 213.0, "213", None, 0, -1):
+                with self.subTest(number=bad_number):
+                    packet.write_text(
+                        json.dumps({**good_packet, "number": bad_number}),
+                        encoding="utf-8",
+                    )
+                    document.write_text(json.dumps(good_manifest), encoding="utf-8")
+                    self.assertEqual(
+                        self.invoke("check", packet, document).returncode, 2
+                    )
+            packet.write_text(
+                json.dumps(
+                    {
+                        key: value
+                        for key, value in good_packet.items()
+                        if key != "number"
+                    }
+                ),
+                encoding="utf-8",
+            )
+            document.write_text(json.dumps(good_manifest), encoding="utf-8")
+            self.assertEqual(self.invoke("check", packet, document).returncode, 2)
+            for field, invalid in (
+                ("repository", ""),
+                ("branch", " "),
+                ("base_sha", "not-a-sha"),
+                ("task", "pull_request"),
+                ("rebase_sha", "not-a-sha"),
+            ):
+                with self.subTest(packet_field=field):
+                    changed = {**good_packet, field: invalid}
+                    if field == "rebase_sha":
+                        changed["task"] = "revise"
+                    packet.write_text(json.dumps(changed), encoding="utf-8")
+                    self.assertEqual(
+                        self.invoke("check", packet, document).returncode, 2
+                    )
+            for content in ("not json", "[]", "1", '"text"'):
+                with self.subTest(content=content):
+                    packet.write_text(content, encoding="utf-8")
+                    document.write_text(json.dumps(good_manifest), encoding="utf-8")
+                    self.assertEqual(
+                        self.invoke("check", packet, document).returncode, 2
+                    )
+            packet.write_bytes(b"\xff")
+            document.write_text(json.dumps(good_manifest), encoding="utf-8")
+            self.assertEqual(self.invoke("check", packet, document).returncode, 2)
+            packet.write_text(json.dumps(good_packet), encoding="utf-8")
+            for content in ("not json", "[]", "1", '"text"'):
+                with self.subTest(manifest=content):
+                    document.write_text(content, encoding="utf-8")
+                    self.assertEqual(
+                        self.invoke("check", packet, document).returncode, 2
+                    )
+            document.write_bytes(b"\xff")
+            self.assertEqual(self.invoke("check", packet, document).returncode, 2)
+            document.write_text(json.dumps(good_manifest), encoding="utf-8")
+            self.assertEqual(
+                self.invoke("check", packet, root / "missing.json").returncode, 2
+            )
+            template_text = (
+                'Unrelated 40 and 214; "issue": "__CODE_MONKEY_ISSUE_NUMBER__"\n'
+            )
+            template.write_text(template_text, encoding="utf-8")
+            rendered = self.invoke("render", packet, template)
+            self.assertEqual(rendered.returncode, 0)
+            self.assertEqual(
+                rendered.stdout,
+                template_text.replace('"__CODE_MONKEY_ISSUE_NUMBER__"', "213"),
+            )
+            for content in (
+                '{"issue": 40}\n',
+                'x "__CODE_MONKEY_ISSUE_NUMBER__" "__CODE_MONKEY_ISSUE_NUMBER__"\n',
+            ):
+                template.write_text(content, encoding="utf-8")
+                self.assertEqual(self.invoke("render", packet, template).returncode, 2)
+
+    def test_render_preserves_all_template_line_ending_bytes(self) -> None:
+        """Rendering changes only the marker, including with CR and CRLF."""
+        with tempfile.TemporaryDirectory() as holder:
+            root = Path(holder)
+            packet = root / "issue.json"
+            template = root / "prompt.md"
+            packet.write_text(
+                json.dumps(
+                    {
+                        "repository": "owner/repo",
+                        "number": 213,
+                        "branch": "code-monkey/issue-213",
+                        "base_sha": "a" * 40,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            source = b'first\r\n"issue": "__CODE_MONKEY_ISSUE_NUMBER__"\rlast\n'
+            template.write_bytes(source)
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(self.HELPER),
+                    "render",
+                    str(packet),
+                    str(template),
+                ],
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                result.stdout,
+                source.replace(
+                    b'"__CODE_MONKEY_ISSUE_NUMBER__"',
+                    b"213",
+                ),
+            )
 
 
 class ReasonBoundTest(GitCase):
