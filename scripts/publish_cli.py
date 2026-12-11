@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 The Linux Foundation
 
-"""The publisher's command line: its eight commands and their arguments.
+"""The publisher's command line: its eleven commands and their arguments.
 
 ``publish.py`` passes in its own handlers for ``check``, ``push`` and
 ``open``, so this module never imports it; the other commands' handlers
@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import copilot_review as review
 import issue_comment as comments
@@ -31,7 +32,7 @@ def build_parser(
     *,
     description: str | None = None,
 ) -> argparse.ArgumentParser:
-    """Describe the eight commands; the first three run the given handlers."""
+    """Describe the commands; the first three run the given handlers."""
     parser = argparse.ArgumentParser(description=description)
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -68,6 +69,24 @@ def build_parser(
     opener.add_argument("--output", type=Path, required=True)
     opener.set_defaults(handler=open_handler)
 
+    add_review_commands(commands)
+
+    report = commands.add_parser("report", help="merge results into a table")
+    for flag in ("--results", "--output-md", "--output-json"):
+        report.add_argument(flag, type=Path, required=True)
+    report.add_argument("--org", help="owner whose pull request links to output")
+    report.add_argument(
+        "--github-output", type=Path, help="append the links here ($GITHUB_OUTPUT)"
+    )
+    report.add_argument("--unreviewed-heads", type=Path, help="select's evidence file")
+    report.set_defaults(handler=reporting.run_report)
+    return parser
+
+
+def add_review_commands(
+    commands: Any,
+) -> None:
+    """Register revision, comment and review-request commands."""
     retitle = commands.add_parser(
         "retitle", help="set a revision's title before its push (target token)"
     )
@@ -108,6 +127,7 @@ def build_parser(
     request.add_argument(
         "--credential", choices=review.CREDENTIALS, default="App token"
     )
+    request.add_argument("--bot-login", default="")
     request.set_defaults(handler=review.run_request)
 
     awaiting = commands.add_parser(
@@ -120,15 +140,16 @@ def build_parser(
     )
     awaiting.add_argument("--stale-statuses", type=Path)
     awaiting.add_argument("--stale-status-minutes", default=str(stale.DEFAULT_MINUTES))
+    awaiting.add_argument("--bot-login", default="")
     awaiting.set_defaults(handler=review.run_await)
 
-    report = commands.add_parser("report", help="merge results into a table")
-    for flag in ("--results", "--output-md", "--output-json"):
-        report.add_argument(flag, type=Path, required=True)
-    report.add_argument("--org", help="owner whose pull request links to output")
-    report.add_argument(
-        "--github-output", type=Path, help="append the links here ($GITHUB_OUTPUT)"
+    review_only = commands.add_parser(
+        "review-only", help="request and await a review without an author session"
     )
-    report.add_argument("--unreviewed-heads", type=Path, help="select's evidence file")
-    report.set_defaults(handler=reporting.run_report)
-    return parser
+    review_only.add_argument("--selection", type=Path, required=True)
+    review_only.add_argument("--key", required=True)
+    review_only.add_argument("--output", type=Path, required=True)
+    review_only.add_argument(
+        "--wait-minutes", type=int, default=review.DEFAULT_WAIT_MINUTES
+    )
+    review_only.set_defaults(handler=review.run_review_only)

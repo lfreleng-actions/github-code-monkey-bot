@@ -391,6 +391,45 @@ class ReviewAndRoundsTest(unittest.TestCase):
         self.assertEqual(history.since, "2026-10-02T00:00:00Z")
         self.assertEqual(history.last_verdict, "proposed")
 
+    def test_only_a_review_abstention_hands_off_outstanding_work(self) -> None:
+        """The review-only exception requires the abstention reason itself."""
+        footer = (
+            "\n\n<!-- code-monkey https://r/1 abstain review=failed "
+            "round=1 since=2026-10-02T00:00:00Z -->"
+        )
+        entries = [
+            {
+                "user": {"login": BOT},
+                "body": (
+                    "🐒 An AI agent looked at this issue and did not attempt it: "
+                    "Copilot's review failed." + footer
+                ),
+                "created_at": "2026-10-02T00:10:00Z",
+            }
+        ]
+        with patch.object(reads, "api_page", return_value=entries):
+            history = round_reads.round_history(REPO, 7, BOT)
+        self.assertTrue(history.last_attempt_review_abstention)
+        self.assertEqual(history.last_attempt_since, "2026-10-02T00:00:00Z")
+
+        entries[0]["body"] = (
+            "🐒 An AI agent looked at this issue and did not attempt it: "
+            "The issue needs a maintainer decision." + footer
+        )
+        with patch.object(reads, "api_page", return_value=entries):
+            history = round_reads.round_history(REPO, 7, BOT)
+        self.assertFalse(history.last_attempt_review_abstention)
+
+        entries[0]["body"] = (
+            "🐒 An AI agent looked at this issue and did not attempt it: "
+            "The issue needs a maintainer decision. A maintainer commented on "
+            "the pull request after this round read the pull request; "
+            "Copilot's review is pending." + footer
+        )
+        with patch.object(reads, "api_page", return_value=entries):
+            history = round_reads.round_history(REPO, 7, BOT)
+        self.assertFalse(history.last_attempt_review_abstention)
+
     def test_an_older_retry_does_not_rewind_a_newer_handoff(self) -> None:
         """Handled rounds order by their read time; creation orders retries alone.
 

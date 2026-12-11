@@ -348,10 +348,9 @@ permissions: {}
 # fixed-length key: a group name built from the target lists would
 # grow with them past GitHub's 400-character limit. Runs naming the
 # same or overlapping targets therefore run apart; the publish job's
-# locks keep any two runs from retitling, pushing or rolling back a
-# title on one pull request or issue at once, and the per-issue pull
-# request check, the branch-exists refusal and the revision's
-# compare-and-swap stop a duplicate.
+# locks keep any two runs from requesting a review, retitling, pushing
+# or rolling back work for one issue at once. This includes the initial
+# issue publish, revisions and review-only recovery for its pull request.
 concurrency:
   group: >-
     ${{ inputs.dry_run
@@ -382,10 +381,13 @@ jobs:
       guidance_sha256: "${{ steps.digests.outputs.guidance }}"
       count: "${{ steps.chosen.outputs.count }}"
       matrix: "${{ steps.chosen.outputs.matrix }}"
+      agent_matrix: "${{ steps.chosen.outputs.agent_matrix }}"
+      publish_matrix: "${{ steps.chosen.outputs.publish_matrix }}"
       # Each revision entry's antagonistic review grant, keyed by its
       # pull request, small enough to pass in one environment string.
       antagonistic_grants: "${{ steps.chosen.outputs.antagonistic_grants }}"
       run_agent: "${{ steps.chosen.outputs.run_agent }}"
+      run_review: "${{ steps.chosen.outputs.run_review }}"
       # Heads the scan skipped with no Copilot review, for the report.
       unreviewed_sha256: "${{ steps.digests.outputs.unreviewed }}"
       # The run parameters in effect, the form's or those a hand-back
@@ -865,6 +867,7 @@ jobs:
           ASSETS_SHA: "${{ steps.pinned.outputs.sha }}"
           ISSUE_AUTHORS: "${{ inputs.issue_authors }}"
           ONLY_KNOWN_AUTHORS: "${{ inputs.only_known_authors }}"
+          REQUEST_REVIEW: "${{ inputs.request_review }}"
         run: |
           extra=()
           if [ "$DRY_RUN" = true ]; then extra+=(--dry-run); fi
@@ -994,6 +997,7 @@ jobs:
           RESULTS_REPOSITORY: "${{ github.repository }}"
           ISSUE_AUTHORS: "${{ inputs.issue_authors }}"
           ONLY_KNOWN_AUTHORS: "${{ inputs.only_known_authors }}"
+          REQUEST_REVIEW: "${{ inputs.request_review }}"
         run: |
           extra=()
           if [ "$DRY_RUN" = true ]; then extra+=(--dry-run); fi
@@ -1009,6 +1013,7 @@ jobs:
           if [ "$REVISE" != true ]; then
             extra+=(--no-revise)
           fi
+          extra+=(--request-review "$REQUEST_REVIEW")
           if [ "$REVISE_ONLY" = true ]; then
             extra+=(--revise-only)
           fi
@@ -1077,13 +1082,34 @@ jobs:
         id: chosen
         env:
           MODE: "${{ inputs.mode }}"
+          REQUEST_REVIEW: "${{ steps.params.outputs.request_review }}"
+          DRY_RUN: "${{ inputs.dry_run }}"
+          APP_CLIENT_ID: "${{ inputs.github_app_client_id }}"
         run: |
           count="$(jq '.include | length' artefacts/matrix.json)"
           [[ "$count" =~ ^[0-9]+$ ]]
+          agent_matrix="$(jq -c \
+            '{include: [.include[] | select(.task != "review")]}' \
+            artefacts/matrix.json)"
+          agent_count="$(jq '.include | length' <<< "$agent_matrix")"
+          review_count="$(jq \
+            '[.include[] | select(.task == "review")] | length' \
+            artefacts/matrix.json)"
           run_agent=false
-          if [ "$MODE" != select ] && [ "$count" != 0 ]; then
+          if [ "$MODE" != select ] && [ "$agent_count" != 0 ]; then
             run_agent=true
           fi
+          run_review=false
+          if [ "$MODE" = pull-requests ] &&
+            [ "$DRY_RUN" = false ] &&
+            [ "$REQUEST_REVIEW" = true ] && [ -n "$APP_CLIENT_ID" ] &&
+            [ "$review_count" != 0 ]; then
+            run_review=true
+          fi
+          publish_matrix="$(jq -c --argjson include_review "$run_review" '
+            {include: [.include[] |
+              select(.task != "review" or $include_review)]}
+          ' artefacts/matrix.json)"
           grants="$(jq -c '[.include[]
               | select((.pull_number // 0) > 0 and .antagonistic_cap != null)
               | {key: ("\(.repository)#\(.pull_number)" | ascii_downcase),
@@ -1092,7 +1118,10 @@ jobs:
           {
             echo "count=$count"
             echo "run_agent=$run_agent"
+            echo "run_review=$run_review"
             echo "matrix=$(jq -c . artefacts/matrix.json)"
+            echo "agent_matrix=$agent_matrix"
+            echo "publish_matrix=$publish_matrix"
             echo "antagonistic_grants=$grants"
           } >> "$GITHUB_OUTPUT"
 
@@ -1155,7 +1184,7 @@ jobs:
     strategy:
       fail-fast: false
       max-parallel: ${{ fromJSON(needs.select.outputs.max_parallel) }}
-      matrix: ${{ fromJSON(needs.select.outputs.matrix) }}
+      matrix: ${{ fromJSON(needs.select.outputs.agent_matrix) }}
     permissions:
       contents: read  # Checkout assets and the public target repository
     env:
@@ -1843,6 +1872,7 @@ jobs:
           allowed-endpoints: "${{ env.CONNECTION_ALLOW_LIST }}"
 
       - name: 'Require trusted provenance'
+        id: provenance
         env:
           ASSETS_SHA: "${{ needs.select.outputs.assets_sha }}"
         run: |
@@ -1868,7 +1898,7 @@ jobs:
         env:
           GH_TOKEN: "${{ secrets.fork_pool_token }}"
           ORG: "${{ inputs.org }}"
-          MATRIX: "${{ needs.select.outputs.matrix }}"
+          MATRIX: "${{ needs.select.outputs.agent_matrix }}"
           # yamllint disable-line rule:line-length
           FORK_POOL_TOKEN_MAX_DAYS: "${{ inputs.fork_pool_token_max_days }}"
           FORK_POOL_TOKEN_EXPIRES: "${{ inputs.fork_pool_token_expires }}"
@@ -1886,18 +1916,17 @@ jobs:
     # target without its fork fails its own publish, naming that job.
     if: >-
       !cancelled() && needs.select.result == 'success' &&
-      needs.select.outputs.run_agent == 'true'
+      (needs.select.outputs.run_agent == 'true' ||
+      needs.select.outputs.run_review == 'true')
     runs-on: 'ubuntu-latest'
-    # One publish at a time per pull request, across named and scanned
-    # runs: the workflow-level group of a named run is keyed on that
-    # run, so two named runs on one pull request, even with identical
-    # lists, or a scan and a named run, reach it together. A revision's
-    # retitle, push, restore and respond must not interleave with
-    # another run's, so a revision locks on the pull request it revises
-    # and a new issue's publish on its issue, which also owns the
-    # branch. A dry run writes nothing and locks within its own run.
+    # One publish at a time per issue, across named and scanned runs:
+    # the workflow-level group of a named run is keyed on that run, so
+    # overlapping dispatches still reach it together. The initial issue
+    # publish, revision and review-only recovery all share this key, so
+    # their markers and target writes serialize. A dry run writes
+    # nothing and locks within its own run.
     # Pending jobs wait in a FIFO queue (`queue: max`), so a third run
-    # on one pull request waits its turn instead of being cancelled
+    # on one issue waits its turn instead of being cancelled
     # without a verdict; the revision's compare-and-swap refuses a
     # push whose pull request moved while it waited.
     concurrency:
@@ -1905,9 +1934,6 @@ jobs:
         ${{ inputs.dry_run
         && format('code-monkey-publish-dry-run-{0}-{1}',
         github.run_id, matrix.key)
-        || matrix.task == 'revise'
-        && format('code-monkey-publish-{0}-pull-{1}',
-        matrix.repository, matrix.pull_number)
         || format('code-monkey-publish-{0}-issue-{1}',
         matrix.repository, matrix.number) }}
       cancel-in-progress: false
@@ -1917,7 +1943,7 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.select.outputs.matrix) }}
+      matrix: ${{ fromJSON(needs.select.outputs.publish_matrix) }}
     permissions:
       actions: read  # Locate the author artifact for this matrix key
       checks: read  # Read the author job's proposal vouch
@@ -1948,6 +1974,7 @@ jobs:
           allowed-endpoints: "${{ env.CONNECTION_ALLOW_LIST }}"
 
       - name: 'Require trusted provenance'
+        id: provenance
         env:
           ASSETS_SHA: "${{ needs.select.outputs.assets_sha }}"
           EVIDENCE_ID: "${{ needs.select.outputs.evidence_id }}"
@@ -1962,7 +1989,7 @@ jobs:
           [[ "$SELECTION_SHA" =~ ^[0-9a-f]{64}$ ]]
           [[ "$GUIDANCE_SHA" =~ ^[0-9a-f]{64}$ ]]
           [[ "$KEY" =~ ^[A-Za-z0-9_.-]+$ ]]
-          [[ "$TASK" =~ ^(issue|revise)$ ]]
+          [[ "$TASK" =~ ^(issue|revise|review)$ ]]
           [[ "$HEAD_SHA" =~ ^([0-9a-f]{40})?$ ]]
 
       - name: 'Checkout trusted publisher'
@@ -1981,6 +2008,7 @@ jobs:
       # hold here too.
       - name: 'Set up uv'
         id: setup-uv
+        if: matrix.task != 'review'
         # yamllint disable-line rule:line-length
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
@@ -2010,6 +2038,7 @@ jobs:
       - name: 'Install Python'
         id: python
         shell: bash
+        if: matrix.task != 'review'
         # uv starts a .venv interpreter in its working directory to
         # inspect it, even under env -i.
         working-directory: "${{ runner.temp }}"
@@ -2055,6 +2084,7 @@ jobs:
           echo "path=$py" >> "$GITHUB_OUTPUT"
 
       - name: 'Install zizmor'
+        if: matrix.task != 'review'
         env:
           UV: "${{ steps.setup-uv.outputs.uv-path }}"
           PYTHON: "${{ steps.python.outputs.path }}"
@@ -2095,6 +2125,7 @@ jobs:
       # issue.
       - name: 'Fetch and accept bounded proposal'
         id: fetch
+        if: matrix.task != 'review'
         env:
           GH_TOKEN: "${{ github.token }}"
           REPOSITORY: "${{ github.repository }}"
@@ -2132,6 +2163,7 @@ jobs:
 
       - name: 'Check proposal offline'
         id: check
+        if: matrix.task != 'review'
         env:
           KEY: "${{ matrix.key }}"
           # yamllint disable-line rule:line-length
@@ -2159,6 +2191,7 @@ jobs:
       # it as owner.
       - name: 'Resolve fork organisation'
         id: fork
+        if: matrix.task != 'review'
         env:
           ORG: "${{ inputs.org }}"
           FORK_ORG: "${{ matrix.fork_org }}"
@@ -2186,6 +2219,7 @@ jobs:
       # no fork token is minted and the push reports the missing fork.
       - name: 'Check fork exists'
         id: fork-state
+        if: matrix.task != 'review'
         env:
           GH_TOKEN: "${{ github.token }}"
           FORK: "${{ matrix.fork_org }}/${{ matrix.repo_name }}"
@@ -2246,7 +2280,8 @@ jobs:
       - name: 'Mint pull request token'
         id: pr-token
         if: >-
-          (steps.check.outputs.verdict == 'proposed' ||
+          (matrix.task == 'review' ||
+          steps.check.outputs.verdict == 'proposed' ||
           steps.check.outputs.verdict == 'handoff') &&
           !inputs.dry_run && inputs.mode == 'pull-requests' &&
           inputs.github_app_client_id != ''
@@ -2261,6 +2296,7 @@ jobs:
           permission-metadata: 'read'
 
       - name: 'Pre-flight: pull request token identity'
+        id: pr-token-identity
         if: steps.pr-token.outcome == 'success'
         env:
           MINTED_SLUG: "${{ steps.pr-token.outputs.app-slug }}"
@@ -2287,6 +2323,7 @@ jobs:
 
       - name: 'Push branch to fork'
         id: push
+        if: matrix.task != 'review'
         env:
           GH_TOKEN: "${{ steps.fork-token.outputs.token }}"
           # 'false' when the forks job could not ready the fork: no fork
@@ -2360,49 +2397,47 @@ jobs:
       # opens, and adds no Copilot reviewer when an installation token
       # asks for one (docs/DESIGN.md sections 8 and 17), so the
       # publisher asks with a Copilot user's token when the caller
-      # passes one, and with the pull request token otherwise. This is
-      # the one step that sees the review token. Best effort: a refusal
-      # is a warning in the result, and the wait below still runs in
-      # case a review starts another way.
-      - name: 'Request Copilot review'
+      # passes one, and with the pull request token otherwise. Only
+      # the request mutation uses that optional token; public reads
+      # keep the native token, and the marker token remains the App
+      # token. The shared GitHub wrapper still bounds each call by its
+      # own timeout, not the remaining review-wait budget.
+      - name: 'Request and await Copilot review'
         id: review-request
         if: >-
-          !cancelled() && steps.open.outcome == 'success' &&
-          needs.select.outputs.request_review == 'true'
-        env:
-          # yamllint disable-line rule:line-length
-          GH_TOKEN: "${{ secrets.copilot_review_token != '' && secrets.copilot_review_token || steps.pr-token.outputs.token }}"
-          # yamllint disable-line rule:line-length
-          REVIEW_CREDENTIAL: "${{ secrets.copilot_review_token != '' && 'review token' || 'App token' }}"
-        run: |
-          python3 monkey-assets/scripts/publish.py review-request \
-            --result artefacts/result.json --output artefacts/result.json \
-            --credential "$REVIEW_CREDENTIAL"
-
-      # The target is public, so reading its reviews, review threads
-      # and check runs needs no App token. The wait is bounded inside
-      # the script, with a reserve for the reads a hit needs, and ends
-      # as pending, never clean, when no review of the published head
-      # arrives. After a refused request it waits a short grace instead
-      # of the full wait, for a maintainer's own request. Once the
-      # verdict is known, the rest of the same wait reads the head's
-      # checks: recorded and warned on, never a reason to fail. A
-      # listed status pending past stale_status_minutes is not waited
-      # for (config/stale-statuses.txt).
-      - name: 'Await Copilot review'
-        id: review
-        if: >-
-          !cancelled() && steps.open.outcome == 'success' &&
+          !cancelled() && steps.provenance.outcome == 'success' &&
+          steps.pr-token.outcome == 'success' &&
+          steps.pr-token-identity.outcome == 'success' &&
+          (matrix.task == 'review' ||
+          steps.open.outcome == 'success') &&
           needs.select.outputs.request_review == 'true'
         env:
           GH_TOKEN: "${{ github.token }}"
+          # yamllint disable-line rule:line-length
+          REVIEW_REQUEST_TOKEN: "${{ secrets.copilot_review_token != '' && secrets.copilot_review_token || steps.pr-token.outputs.token }}"
+          REVIEW_MARKER_TOKEN: "${{ steps.pr-token.outputs.token }}"
+          # yamllint disable-line rule:line-length
+          REVIEW_CREDENTIAL: "${{ secrets.copilot_review_token != '' && 'review token' || 'App token' }}"
+          BOT_LOGIN: "${{ matrix.bot_login }}"
+          TASK: "${{ matrix.task }}"
+          KEY: "${{ matrix.key }}"
           STALE_MINUTES: "${{ needs.select.outputs.stale_status_minutes }}"
         run: |
-          python3 monkey-assets/scripts/publish.py review-await \
-            --result artefacts/result.json --output artefacts/result.json \
-            --wait-minutes 30 \
-            --stale-statuses monkey-assets/config/stale-statuses.txt \
-            --stale-status-minutes "$STALE_MINUTES"
+          if [ "$TASK" = review ]; then
+            python3 monkey-assets/scripts/publish.py review-only \
+              --selection evidence/selection.json --key "$KEY" \
+              --output artefacts/result.json --wait-minutes 30
+          else
+            python3 monkey-assets/scripts/publish.py review-request \
+              --result artefacts/result.json --output artefacts/result.json \
+              --credential "$REVIEW_CREDENTIAL" --bot-login "$BOT_LOGIN"
+            python3 monkey-assets/scripts/publish.py review-await \
+              --result artefacts/result.json --output artefacts/result.json \
+              --wait-minutes 30 \
+              --stale-statuses monkey-assets/config/stale-statuses.txt \
+              --stale-status-minutes "$STALE_MINUTES" \
+              --bot-login "$BOT_LOGIN"
+          fi
 
       # A head that conflicts with the default branch gets no
       # pull_request CI, so its checks look missing, not failed. After
@@ -2444,7 +2479,7 @@ jobs:
       - name: 'Mint issue comment token'
         id: comment-token
         # yamllint disable-line rule:line-length
-        if: ${{ !cancelled() && steps.push.outcome != 'skipped' && !inputs.dry_run && inputs.github_app_client_id != '' }}
+        if: ${{ matrix.task != 'review' && !cancelled() && steps.push.outcome != 'skipped' && !inputs.dry_run && inputs.github_app_client_id != '' }}
         # yamllint disable-line rule:line-length
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -2459,7 +2494,7 @@ jobs:
 
       - name: 'Comment on the issue'
         # yamllint disable-line rule:line-length
-        if: ${{ !cancelled() && steps.push.outcome != 'skipped' && !inputs.dry_run && inputs.github_app_client_id != '' }}
+        if: ${{ matrix.task != 'review' && !cancelled() && steps.push.outcome != 'skipped' && !inputs.dry_run && inputs.github_app_client_id != '' }}
         env:
           GH_TOKEN: "${{ steps.comment-token.outputs.token }}"
           # yamllint disable-line rule:line-length
@@ -2488,7 +2523,7 @@ jobs:
       # organisation does not cover it (docs/DESIGN.md 10.1), so the
       # reason names the installation rather than the step outcomes.
       - name: 'Ensure a result exists'
-        if: always()
+        if: always() && matrix.task != 'review'
         env:
           KEY: "${{ matrix.key }}"
           REPOSITORY: "${{ matrix.repository }}"
@@ -2561,6 +2596,36 @@ jobs:
               models_used: ($usage.models_used | ids),
               antagonistic_cap: ($usage.antagonistic_cap | number),
               antagonistic_posted: ($usage.antagonistic_posted | number)
+            }' > artefacts/result.json
+
+      - name: 'Ensure review-only result exists'
+        if: always() && matrix.task == 'review'
+        env:
+          KEY: "${{ matrix.key }}"
+          REPOSITORY: "${{ matrix.repository }}"
+          ISSUE: "${{ matrix.number }}"
+          PULL_NUMBER: "${{ matrix.pull_number }}"
+          HEAD_SHA: "${{ matrix.head_sha }}"
+          REVIEW_OUTCOME: "${{ steps.review-request.outcome }}"
+        run: |
+          if [ -s artefacts/result.json ]; then
+            exit 0
+          fi
+          mkdir -p artefacts
+          jq -n --arg key "$KEY" --arg repository "$REPOSITORY" \
+            --argjson issue "$ISSUE" --argjson pull "$PULL_NUMBER" \
+            --arg head "$HEAD_SHA" --arg outcome "$REVIEW_OUTCOME" '{
+              schema: 1, key: $key, repository: $repository, issue: $issue,
+              task: "review", verdict: "review-only",
+              review_only_outcome: "unknown",
+              pull_request_url: ("https://github.com/" + $repository
+                + "/pull/" + ($pull | tostring)),
+              warnings: ["review-only request step " + $outcome],
+              review: {
+                verdict: "pending", assessment: null, unresolved_threads: 0,
+                suppressed: 0, previously_missed: 0, reasons: [],
+                review_id: null, commit_id: $head, requested: false
+              }
             }' > artefacts/result.json
 
       - name: 'Attach publish result'
@@ -2637,7 +2702,9 @@ jobs:
           persist-credentials: false
 
       - name: 'Gather results'
-        if: needs.select.outputs.run_agent == 'true'
+        if: >-
+          needs.select.outputs.run_agent == 'true' ||
+          needs.select.outputs.run_review == 'true'
         # yamllint disable-line rule:line-length
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

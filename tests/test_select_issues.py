@@ -2145,6 +2145,7 @@ class WriteOutputsTest(unittest.TestCase):
             "branch": "code-monkey/issue-3",
             "fork_org": "lfreleng-bot-forks",
             "fork_repository": "lfreleng-bot-forks/alpha",
+            "bot_login": "code-monkey[bot]",
             "comments": [],
             "comments_dropped": 0,
         }
@@ -2177,6 +2178,9 @@ class WriteOutputsTest(unittest.TestCase):
                             "rebase_sha": "",
                             "head_sha": "",
                             "pull_number": 0,
+                            "bot_login": "code-monkey[bot]",
+                            "review_attempt": 0,
+                            "review_only_attempt": 0,
                             "sudo_and_containers": False,
                             "allow_workflow_edits": False,
                             "allow_precommit_config_edits": False,

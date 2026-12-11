@@ -104,6 +104,10 @@ class ThreadPacket:
     # than the watermark: no reply of the bot's on the thread answers
     # it, or the round that carried it left it unanswered.
     unanswered: int = 0
+    # Newest maintainer reply across every counted thread, before the
+    # packet bounds discard any threads.
+    maintainer_latest: str | None = None
+    maintainer_undated: bool = False
 
 
 def unresolved_threads(
@@ -165,6 +169,15 @@ def unresolved_threads(
     quiet = [t for t, s in zip(found, spoke, strict=True) if not (s or t["resolved"])]
     spoken.sort(key=lambda t: not watermark_only(t))
     kept, dropped = bounded(spoken + quiet)
+    latest = max(
+        (
+            cast(str, thread["maintainer_latest"])
+            for thread in found
+            if isinstance(thread.get("maintainer_latest"), str)
+        ),
+        default=None,
+    )
+    undated = any(thread.get("maintainer_undated") is True for thread in found)
     lost = sum(1 for t in spoken if watermark_only(t)) - sum(
         1 for t in kept if watermark_only(t)
     )
@@ -175,7 +188,7 @@ def unresolved_threads(
         )
     resolved = sum(1 for t in spoken if t["resolved"])
     late = sum(1 for s, o in zip(spoke, owed, strict=True) if o and not s)
-    return ThreadPacket(kept, dropped, any(spoke), resolved, late)
+    return ThreadPacket(kept, dropped, any(spoke), resolved, late, latest, undated)
 
 
 def bounded(threads: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:

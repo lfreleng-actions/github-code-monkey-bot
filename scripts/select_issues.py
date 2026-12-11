@@ -274,6 +274,8 @@ def annotate(
         workflow_grant.PRECOMMIT,
         run_wide=bool(args.allow_precommit_config_edits),
     )
+    for entry in chosen:
+        entry["bot_login"] = bot_login
     stamp(chosen, args.session, collected_at)
 
 
@@ -328,6 +330,7 @@ def build_selection(args: argparse.Namespace) -> tuple[dict[str, Any], bytes]:
         stale=stale_rule,
         listed=listed,
         grant=getattr(args, "antagonistic_rounds", ""),
+        request_review=getattr(args, "request_review", "true") == "true",
     )
     if explicit_run:
         # Named issues: no listing, no scan, no ranking, the given

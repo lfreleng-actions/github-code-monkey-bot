@@ -131,6 +131,8 @@ def summary_markdown(selection: dict[str, Any]) -> str:
             allowed = grants.allowed_text(issue)
             if allowed:
                 task += f"; {allowed}"
+        elif task == "review":
+            task = f"review-only (attempt {issue['review_only_attempt']})"
         lines.append(
             f"| [{issue['repo_name']}#{issue['number']}]({issue['url']}) | {task} "
             f"| {issue['priority'] or '—'} | {issue['type']} | {title} |"
@@ -165,6 +167,9 @@ def write_outputs(directory: Path, selection: dict[str, Any], guidance: bytes) -
             "pull_number": cast("dict[str, Any]", issue.get("pull_request") or {}).get(
                 "number", 0
             ),
+            "bot_login": issue.get("bot_login", ""),
+            "review_attempt": issue.get("review_attempt", 0),
+            "review_only_attempt": issue.get("review_only_attempt", 0),
             # Only a JSON true opts in; an entry without the field
             # runs with sudo and containers disabled.
             "sudo_and_containers": issue.get("sudo_and_containers") is True,

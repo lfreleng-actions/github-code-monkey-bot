@@ -8,6 +8,7 @@ from __future__ import annotations
 import dataclasses
 import sys
 import unittest
+from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ revisions = import_module("revision_reads")
 round_reads = import_module("round_reads")
 thread_reads = import_module("thread_reads")
 stale_statuses = import_module("stale_statuses")
+review_attempts = import_module("review_attempts")
 select = import_module("revision_select")
 scanning = import_module("revision_scan")
 rounding = import_module("revision_rounds")
@@ -134,7 +136,15 @@ class RevisionCase(unittest.TestCase):
         self.published: frozenset[str] = frozenset()
         # The latest handled footer's ``pending`` word.
         self.pending: str | None = None
+        self.last_attempt_verdict: str | None = None
+        self.last_attempt_review: str | None = None
+        self.last_attempt_created_at: str | None = None
+        self.last_attempt_since: str | None = None
+        self.last_attempt_review_abstention = False
+        self.review_attempt_history = review_attempts.History(())
         self.newer = False
+        self.thread_latest: str | None = None
+        self.thread_undated = False
         patch.object(
             repository_reads, "repository_meta", side_effect=self.meta_of
         ).start()
@@ -147,6 +157,11 @@ class RevisionCase(unittest.TestCase):
             inherited_checks, "failing_checks", side_effect=self.checks_of
         ).start()
         patch.object(round_reads, "round_history", side_effect=self.rounds_of).start()
+        patch.object(
+            review_attempts,
+            "history",
+            side_effect=self.review_attempts_of,
+        ).start()
         patch.object(
             round_reads, "newer_member_comment", side_effect=self.newer_of
         ).start()
@@ -174,6 +189,9 @@ class RevisionCase(unittest.TestCase):
         patch.object(reads, "branch_head", return_value=TIP).start()
         self.addCleanup(patch.stopall)
 
+    def review_attempts_of(self, *_args: object) -> object:
+        return self.review_attempt_history
+
     def meta_of(self, _org: str, _name: str) -> dict[str, Any] | None:
         """The fixture repository."""
         return self.meta
@@ -185,7 +203,13 @@ class RevisionCase(unittest.TestCase):
     def threads_of(self, *args: Any) -> Any:
         """The fixture threads as a packet, noting the watermark asked for."""
         self.threads_since.append(args[2] if len(args) > 2 else None)
-        return thread_reads.ThreadPacket(self.threads, self.dropped, self.thread_word)
+        return thread_reads.ThreadPacket(
+            self.threads,
+            self.dropped,
+            self.thread_word,
+            maintainer_latest=self.thread_latest,
+            maintainer_undated=self.thread_undated,
+        )
 
     def checks_of(self, *_args: Any, **kwargs: Any) -> Any:
         """The fixture failing checks, noting the default branch head asked for."""
@@ -209,6 +233,11 @@ class RevisionCase(unittest.TestCase):
             self.anchored,
             published=self.published,
             pending=self.pending,
+            last_attempt_verdict=self.last_attempt_verdict,
+            last_attempt_review=self.last_attempt_review,
+            last_attempt_created_at=self.last_attempt_created_at,
+            last_attempt_review_abstention=self.last_attempt_review_abstention,
+            last_attempt_since=self.last_attempt_since,
         )
 
     def newer_of(self, *_args: Any) -> bool:
@@ -882,22 +911,24 @@ class ContinuedRoundTest(RevisionCase):
 
 
 class NoReviewTest(RevisionCase):
-    """A head Copilot never reviewed skips by name, not as nothing outstanding."""
+    """A head Copilot never reviewed gets bounded review-only work."""
 
     def setUp(self) -> None:
         """No review of the head."""
         super().setUp()
         self.review = None
 
-    def test_no_review_and_nothing_else_skips_by_name(self) -> None:
-        """No review, threads, failing checks or comments: its own skip."""
-        with self.assertRaisesRegex(select.Skip, "^no Copilot review of the head$"):
-            self.build(explicit=False)
+    def test_no_review_and_nothing_else_gets_review_only_entry(self) -> None:
+        """A missing review with no other work runs no author round."""
+        entry = self.build(explicit=False)
+        self.assertEqual(entry["task"], "review")
+        self.assertEqual(entry["review_attempt"], 1)
+        self.assertEqual(entry["review_only_attempt"], 1)
 
     def test_a_refused_request_says_so(self) -> None:
         """The latest footer's ``pending/not-requested`` names the refusal."""
         refused = dataclasses.replace(
-            self.rounds_of(), last_review="pending/not-requested"
+            self.rounds_of(), last_attempt_review="pending/not-requested"
         )
         with (
             patch.object(round_reads, "round_history", return_value=refused),
@@ -908,9 +939,71 @@ class NoReviewTest(RevisionCase):
         ):
             self.build(explicit=False)
 
-    def test_a_failed_review_skips_as_unreviewed_without_spending_a_round(self) -> None:
-        """A Copilot error is not findings and waits for a new review."""
+    def test_a_failed_review_gets_review_only_without_spending_a_round(self) -> None:
+        """A Copilot error is not findings and gets a new review request."""
         self.review = {"verdict": "failed"}
+        entry = self.build(explicit=False)
+        self.assertEqual(entry["task"], "review")
+        self.assertEqual(entry["review_attempt"], 1)
+
+    def test_request_review_off_keeps_the_unreviewed_head_skipped(self) -> None:
+        """The selection input disables both review-only requests and rounds."""
+        inputs = select.Inputs(
+            "org", BOT, FORK_ORGS, listed=LISTED, request_review=False
+        )
+        with self.assertRaisesRegex(select.Skip, "^no Copilot review of the head$"):
+            select.build_entry(inputs, "alpha", 41, explicit=False)
+
+    def test_a_recent_request_waits_for_the_default_review_window(self) -> None:
+        """A young, unanswered marker does not enqueue a duplicate request."""
+        now = datetime.now(UTC).isoformat()
+        self.review_attempt_history = review_attempts.History(
+            (review_attempts.Attempt(1, HEAD, 1, "publish", "pending", now),)
+        )
+        with self.assertRaisesRegex(select.Skip, "^no Copilot review of the head$"):
+            self.build(explicit=False)
+
+    def test_failed_review_before_a_recent_request_does_not_clear_its_wait(
+        self,
+    ) -> None:
+        """A previous error review cannot make the newest request look answered."""
+        requested_at = datetime.now(UTC).isoformat()
+        self.review = {
+            "verdict": "failed",
+            "submitted_at": "2026-10-01T00:00:00Z",
+        }
+        self.review_attempt_history = review_attempts.History(
+            (review_attempts.Attempt(1, HEAD, 1, "retry", "pending", requested_at),)
+        )
+        with self.assertRaisesRegex(select.Skip, "^no Copilot review of the head$"):
+            self.build(explicit=False)
+
+    def test_review_newer_than_recent_request_clears_its_wait(self) -> None:
+        """A review after the latest attempt permits the next selection."""
+        requested_at = datetime.now(UTC).isoformat()
+        reviewed_at = (
+            datetime.fromisoformat(requested_at) + timedelta(seconds=1)
+        ).isoformat()
+        self.review = {"verdict": "failed", "submitted_at": reviewed_at}
+        self.review_attempt_history = review_attempts.History(
+            (review_attempts.Attempt(1, HEAD, 1, "retry", "pending", requested_at),)
+        )
+        entry = self.build(explicit=False)
+        self.assertEqual(entry["task"], "review")
+
+    def test_two_review_only_attempts_stop_selection(self) -> None:
+        """A failed review does not exceed the per-head review-only bound."""
+        self.review = {"verdict": "failed"}
+        self.review_attempt_history = review_attempts.History(
+            (
+                review_attempts.Attempt(
+                    1, HEAD, 1, "review", "pending", "2026-01-01T00:00:00+00:00"
+                ),
+                review_attempts.Attempt(
+                    2, HEAD, 2, "review", "pending", "2026-01-02T00:00:00+00:00"
+                ),
+            )
+        )
         with self.assertRaisesRegex(select.Skip, "^no Copilot review of the head$"):
             self.build(explicit=False)
 
@@ -921,6 +1014,101 @@ class NoReviewTest(RevisionCase):
         self.assertEqual(entry["round_reasons"], ["1 unresolved review thread(s)"])
         self.assertIsNone(entry["review"])
 
+    def test_an_abstention_hands_an_unreviewed_head_to_review_only(self) -> None:
+        """A missing review after an abstain gets requested without another session."""
+        self.threads = [thread()]
+        self.last_attempt_verdict = "abstain"
+        self.last_attempt_review = "failed"
+        self.last_attempt_created_at = "2026-10-03T00:00:00Z"
+        self.last_attempt_review_abstention = True
+        entry = self.build(explicit=False)
+        self.assertEqual(entry["task"], "review")
+
+    def test_unrelated_abstention_does_not_hide_author_work(self) -> None:
+        """A failed review beside an unrelated abstention still gets a round."""
+        self.threads = [thread()]
+        self.last_attempt_verdict = "abstain"
+        self.last_attempt_review = "failed"
+        self.last_attempt_created_at = "2026-10-03T00:00:00Z"
+        entry = self.build(explicit=False)
+        self.assertEqual(entry["task"], "revise")
+
+    def test_refused_review_state_is_carried_with_author_work(self) -> None:
+        """A missing review remains marked refused through a later round."""
+        self.threads = [thread()]
+        self.last_attempt_review = "pending/not-requested"
+        entry = self.build(explicit=False)
+        self.assertEqual(entry["task"], "revise")
+        self.assertTrue(entry["review_request_refused"])
+
+    def test_new_maintainer_instruction_after_abstention_gets_a_round(self) -> None:
+        """A review handoff never hides instructions posted after the attempt."""
+        self.threads = [
+            {
+                **thread(),
+                "maintainer_latest": "2026-10-04T00:00:00Z",
+                "maintainer_undated": False,
+            }
+        ]
+        self.last_attempt_verdict = "abstain"
+        self.last_attempt_review = "failed"
+        self.last_attempt_created_at = "2026-10-03T00:00:00Z"
+        self.last_attempt_review_abstention = True
+        entry = self.build(explicit=False)
+        self.assertEqual(entry["task"], "revise")
+
+    def test_instruction_during_author_session_uses_packet_watermark(self) -> None:
+        """A comment after packet read but before abstention must resume author work."""
+        self.threads = [thread()]
+        self.last_attempt_verdict = "abstain"
+        self.last_attempt_review = "failed"
+        self.last_attempt_since = "2026-10-02T00:00:00Z"
+        self.last_attempt_created_at = "2026-10-03T00:00:00Z"
+        self.last_attempt_review_abstention = True
+
+        def comment_after(
+            _repo: str, _number: int, since: str | None, _only: Any = None
+        ) -> bool:
+            return since is not None and since < "2026-10-02T12:00:00Z"
+
+        with patch.object(
+            round_reads,
+            "newer_member_comment",
+            side_effect=comment_after,
+        ):
+            entry = self.build(explicit=False)
+        self.assertEqual(entry["task"], "revise")
+
+    def test_dropped_thread_instruction_after_abstention_gets_a_round(self) -> None:
+        """A maintainer update in a packet-dropped thread still resumes author work."""
+        self.review = {"verdict": "failed"}
+        self.thread_word = True
+        self.thread_latest = "2026-10-04T00:00:00Z"
+        self.last_attempt_verdict = "abstain"
+        self.last_attempt_review = "failed"
+        self.last_attempt_created_at = "2026-10-03T00:00:00Z"
+        self.last_attempt_review_abstention = True
+        entry = self.build(explicit=False)
+        self.assertEqual(entry["task"], "revise")
+
+    def test_refused_review_does_not_hide_failing_checks(self) -> None:
+        """A refused review blocks recovery but not an otherwise needed round."""
+        self.review = None
+        self.rounds = (0, [], None, None)
+        self.last_attempt_review = "pending/not-requested"
+        self.checks = check_reads.CheckPacket(
+            [{"name": "tests", "conclusion": "failure"}], 0, 1
+        )
+        entry = self.build(explicit=False)
+        self.assertEqual(entry["task"], "revise")
+
+    def test_review_only_does_not_spend_a_round_at_the_round_cap(self) -> None:
+        """A review-only task remains available after author rounds reach their cap."""
+        self.rounds = (10, [], None, None)
+        entry = self.build(explicit=False)
+        self.assertEqual(entry["task"], "review")
+        self.assertEqual(entry["round"], 11)
+
     def test_running_checks_skip_first(self) -> None:
         """A head just pushed waits for its checks before it reads as unreviewed."""
         self.checks = check_reads.CheckPacket([], 0, 0, 1)
@@ -928,9 +1116,9 @@ class NoReviewTest(RevisionCase):
             self.build(explicit=False)
 
     def test_a_named_pull_request_still_gets_its_round(self) -> None:
-        """The operator decided."""
+        """A named unreviewed pull request gets a review-only entry."""
         entry = self.build(explicit=True)
-        self.assertEqual(entry["round_reasons"], ["named by the operator"])
+        self.assertEqual(entry["task"], "review")
 
     def test_the_scan_records_the_skip(self) -> None:
         """Unlike nothing outstanding, the skip reaches ``skipped_issues``."""
@@ -952,12 +1140,10 @@ class NoReviewTest(RevisionCase):
                 skipped=skipped,
                 skipped_issues=named,
             )
-        self.assertEqual([build() for _, build in builders], [None])
-        self.assertEqual(skipped["revision"], 1)
-        self.assertEqual(
-            named,
-            [{"issue": "org/alpha#41", "reason": "no Copilot review of the head"}],
-        )
+        selected = [build() for _, build in builders]
+        self.assertEqual([item["task"] for item in selected if item], ["review"])
+        self.assertEqual(skipped["revision"], 0)
+        self.assertEqual(named, [])
 
 
 class PublishedRunsTest(unittest.TestCase):

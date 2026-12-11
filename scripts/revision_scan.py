@@ -47,6 +47,7 @@ def scan(
     held: Hold | None = None,
     stale: StaleRule = OFF,
     listed: frozenset[str] | None = frozenset(),
+    request_review: bool = True,
 ) -> list[Round]:
     """A builder per bot pull request in the owner, ranked, built on demand.
 
@@ -66,7 +67,9 @@ def scan(
     the run's rule for pending statuses left too long, and ``listed``
     the listed issue authors.
     """
-    inputs = Inputs(org, bot, fork_orgs, reviewers, max_rounds, stale, listed)
+    inputs = Inputs(
+        org, bot, fork_orgs, reviewers, max_rounds, stale, listed, request_review
+    )
     slug = str(bot["login"]).removesuffix("[bot]")
     found = revisions.search_bot_pull_requests(org, slug)
     ranked: list[tuple[tuple[int, str, int], str, int, Prefetch]] = []

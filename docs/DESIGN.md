@@ -641,8 +641,11 @@ running beside a named dispatch, or two
 dispatches beside each other, and both can select one issue or pull
 request. One of them is then wasted: a revision stands down at the
 author job when the other has already pushed (§20.2), and a new issue
-spends a whole session the publish job then refuses. Before it
-selects, the select job lists the caller workflow's other runs that
+spends a whole session the publish job then refuses. At publication,
+each task locks on the issue number. Initial issue publication,
+revisions and recovery requests for their pull requests share that lock
+even when workflow-level groups differ. Before it selects, the select
+job lists the caller workflow's other runs that
 are `in_progress` or `queued`, with the native token, which holds
 `actions: read` and `checks: read` on the caller repository the runs,
 their artifacts and their check runs live in; a caller grants both.
@@ -1551,7 +1554,10 @@ For each selected issue:
     still answers `FORBIDDEN`. From the App's installation token
     GitHub can accept the mutation without adding the reviewer, so
     the step verifies the request through the issue's events
-    (`issues/{number}/events`, every page), which the token can read.
+    (`issues/{number}/events`, every page), using the job's native read
+    token. Public reads do not use the optional review credential. The
+    request mutation does; the App token handles marker and notice
+    writes.
     Before the mutation it reads them and notes the newest event id;
     after the mutation, with or without an error, it counts the
     request as sent when a `review_requested` event naming the Bot
@@ -1564,9 +1570,10 @@ For each selected issue:
     read the reviews before the mutation, it retries this check,
     against the events it read then, on each read after it: an
     additive request for a reviewer already pending may add no
-    event. A Copilot review of the published head counts as well,
-    since a fast review clears the
-    pending request. A review of an earlier head proves nothing,
+    event. A Copilot review of the published head newer than the review
+    captured before the mutation counts as well, since a fast review
+    clears the pending request. A pre-existing review of that head or
+    a review of an earlier head proves nothing,
     since a revision round always has one, and with no published head
     recorded no review counts. The events lag the request, so the
     step reads the events and the head review again after 2, 4 and 8
@@ -1586,7 +1593,7 @@ For each selected issue:
     `::warning title=Copilot review request::` annotation on the run,
     in the publisher's own words with GitHub's text defused, and an
     `INFO` notice at the top of the pull request body, placed once
-    with the same token and taken down by a retry whose request
+    with the pull-request token and taken down by a retry whose request
     succeeds, so a maintainer reading the pull request knows whether
     the workflow requested a review; the issue comment and the report
     (`pending (not requested)`) say so too. The publish goes on, and
@@ -1604,6 +1611,14 @@ For each selected issue:
     `author_unlisted`, and a read that fails warns; either sends no
     request and places or removes no notice, records the request as
     not made, and leaves the publication standing.
+    Before each request the publisher records a bot-authored marker
+    on the pull request, naming the head, attempt number, source
+    (`publish`, `retry` or `review`) and whether GitHub refused it.
+    The marker uses the App token, never the Copilot review token.
+    Across the initial publish request, its retry and later independent
+    review requests, GitHub receives at most three requests per head;
+    two may come from the independent review task. A concurrent request
+    that reaches either limit fails closed before it asks Copilot.
 11. **Await the Copilot review** with the job's own token, since the
     target is public: poll for a review by
     `copilot-pull-request-reviewer[bot]` whose `commit_id` is the
@@ -1673,7 +1688,21 @@ For each selected issue:
     or a reply that arrives whole but lacks what the read needs), a
     wait spent on transient failures, whose reason names the last
     one, and no review within the wait all end as pending, never
-    clean; §20.3 relies on that for rounds. When step 10 recorded a refusal
+    clean; §20.3 relies on that for rounds. A whole-body Copilot error
+    review, with or without the fixed sentence
+    `You can try again by re-requesting a review.`, is `failed`, not
+    findings. When the wait sees it, it makes
+    one more request through the same request path and keeps polling
+    the same head within the original wait. It starts when time remains
+    above the read reserve plus the normal read budget, but
+    the shared GitHub wrapper still applies its own per-call timeout;
+    a slow retry call can overrun the wait deadline. The bots template
+    owns the shared wrapper; update it there before retries can be
+    strictly deadline-bounded. A second
+    error, or too little time to start a retry, ends as `failed`; it
+    never becomes clean. A refusal keeps
+    the existing short grace and notice and is not retried. When step
+    10 recorded a refusal
     (`requested: false`), nobody asked for the review the full wait
     would poll for, so the wait shrinks to a grace of five minutes'
     polling on top of the reserve, 15 minutes in all, long enough
@@ -2306,11 +2335,12 @@ beyond the one mutation it exists for.
 
 The caller passes it as the optional `copilot_review_token`, and the
 publish job's `Request Copilot review` step is the one place that
-reads it: as `GH_TOKEN` when set, with the pull request
-token in its place otherwise, so a caller without the secret keeps
-the App's request. No job-level key, job output, other step or the
-author job references it, and the await step keeps the job's own
-token, since the target is public. `tests/test_workflow.py` pins
+reads it: the step temporarily switches to the optional token during
+`requestReviewsByLogin` and uses the pull request token otherwise, so a
+caller without the secret keeps the App's request. Public reads keep the
+job's native token, and the pull-request token handles marker and
+notice writes. No job-level key, job output, other step or the author
+job references the review token. `tests/test_workflow.py` pins
 that reach. The step logs the name of the credential it used, never
 its value. The PAT can write to every pull request in the
 organisation, so it widens what that one step could do, not what the
@@ -2531,19 +2561,18 @@ and the schedule cannot race to post twice.
   wait on an unrelated run. No group name embeds an input list, so
   none can grow past GitHub's limit. All three groups set
   `cancel-in-progress: false` and `queue: max`.
-- The publish job locks once more, on the pull request it revises
-  (`code-monkey-publish-<repository>-pull-<n>`) or the issue it
-  publishes (`…-issue-<n>`), across named and scanned runs. These
-  locks are what serialise two runs on one pull request or issue:
-  two named runs, whether their target lists match or merely overlap,
-  or a scan and a named run, reach it together, and a revision's
-  retitle, push, restore and respond must not interleave with
-  another run's (§20.3).
-  A dry run writes nothing and locks within its own run. The lock
-  sets `queue: max`, so a third run on one pull request waits its
-  turn, where the default queue would cancel it with no result, issue
-  comment or report row; the revision's compare-and-swap refuses a
-  push whose pull request moved while it waited (§20.3).
+- The publish job locks once more on the issue
+  (`code-monkey-publish-<repository>-issue-<n>`) for every task,
+  across named and scanned runs. Initial issue publication, revisions
+  and recovery requests for their pull requests share that key even
+  when workflow-level groups differ. Two named runs,
+  whether their target lists match or merely overlap, or a scan and a
+  named run, reach the same issue lock. A dry run writes nothing and
+  locks within its own run. The lock sets `queue: max`, so a third run
+  on one issue waits its turn, where the default queue would cancel it
+  with no result, issue comment or report row; the revision's
+  compare-and-swap refuses a push whose pull request moved while it
+  waited (§20.3).
 - The `antagonistic-notice` job locks on the pull request it reports
   (`code-monkey-notice-<repository>-pull-<n>`), with
   `cancel-in-progress: false` and `queue: max`, so two runs that
@@ -2674,7 +2703,7 @@ scripts/proposal_model.py                verdict record and its rendering
 scripts/session_usage.py                 session and run spend, models (§10.3)
 scripts/workflow_gate.py                 which gated files a proposal may change
 scripts/publish.py                       replay, open PR, reconcile
-scripts/publish_cli.py                   its eight commands' command line
+scripts/publish_cli.py                   the publisher commands' command line
 scripts/branch_refs.py                   bot branch and its PR on GitHub
 scripts/fork_pool.py                     the forks job: find, create, rename (§4.3)
 scripts/pool_token.py                    token scopes, expiry, alert (§10.6)
@@ -3007,7 +3036,12 @@ grants one issue the same; a JSON `true` turns the switch on and any
 other value leaves it off. `allow_precommit_config_edits` and
 `precommit_edits_label` record the pre-commit config switch and its
 label the same way.
-A revision entry adds `task: "revise"`, `rebase_sha`, `checkout_sha`,
+An entry with `task: "review"` adds the current
+`pull_request`, and the head's `review_attempt` and
+`review_only_attempt` ordinals. The author matrix excludes it; the
+publish matrix carries it for a live pull-requests run with
+review requests enabled and the App token configured. A revision
+entry adds `task: "revise"`, `rebase_sha`, `checkout_sha`,
 `pull_request` (`number`, `url`, `title`, `head_sha`, `mergeable`,
 `created_at`), `round` (global, as the footers number it),
 `segment_round` (the round's place in its antagonistic segment, which
@@ -3402,6 +3436,8 @@ publish.py review-request --result result.json --output result.json
     [--credential "review token"|"App token"]
 publish.py review-await --result result.json --output result.json
     [--wait-minutes N]
+The independent review command takes `--selection`, `--key`, `--output`
+and optionally `--wait-minutes`.
 publish.py respond --result result.json --check check.json
     --output result.json
 antagonistic_request.py --result result.json --output result.json
@@ -3431,7 +3467,9 @@ or `--categories`, which the retired new-issue scan alone reads
 
 `select_issues.py`, `merge_state.py`, `request_notice.py`,
 `publish.py push`, `open`, `respond`, `comment`, `review-request`
-and `review-await` read `GH_TOKEN`; `report` reads the select job's `unreviewed-heads.json`
+and `review-await` read `GH_TOKEN`; the independent review command
+uses the request token for its request and wait, and the App token
+for its attempt marker. `report` reads the select job's `unreviewed-heads.json`
 when given one (§20.1). Everything else
 runs offline. A verdict other than
 `proposed` is data, not an error: the scripts exit non-zero for
@@ -3740,33 +3778,56 @@ when the publish job's wait ended `pending`, Copilot not having answered
 within it or GitHub refusing the request because the review token lapsed
 or was never set (`pending (not requested)`, §10.4), or when a
 maintainer pushed to the bot branch and nobody asked for a review of the
-new head. With nothing else outstanding no round has anything to answer.
-Read as `nothing outstanding`, which the scan does not record, a lapsed
-token would turn every new pull request into a silent stall, so the scan
-records the skip in `skipped_issues` like every other.
-`unreviewed_heads.py` lists those heads under their own heading, with
-their count and the count whose request GitHub refused, in the selection
-summary and in `report.md` and `report.json`. The list reaches the
-report as a file, not a job output: a scan may skip hundreds of heads,
-more JSON than one environment string holds (`E2BIG`). The report job
-fetches the select job's evidence artifact by ID, without failing the
-job when the fetch does, and passes `unreviewed-heads.json` on when its
-bytes match the select job's `unreviewed_sha256`; otherwise it warns and
-the report omits the list. The report prints an entry when it names a
-pull request of the owner with one of the two reasons, and counts the
-rest, an unreadable file as one. A skip is not a selection; the
-counts in the step summary are what tells a human the token lapsed. The
-scan leaves such a head for Copilot's own arrival or for a human: the
-next scan reads it again, and
-a review that arrives with findings, a thread, a failing check or a
-maintainer's comment brings a round as before. The select job does not
-request a review itself: it mints a token with the read levels alone by
-design (§10.1), and the review token reaches the publish job's
-`Request Copilot review` step and nothing else (§10.4). A re-request path would
-need that token: one shape that fits the trust model is a selection
-entry of a new kind that runs no author session and whose publish job
-runs the request and the wait alone. That is a larger change, left until
-the counts show the case occurs.
+new head. A whole-body Copilot error review is `failed` (§8 step 11),
+not findings, so neither kind of missing review spends a round.
+
+When there is otherwise no work for an author session, selection emits
+an entry with `task: "review"` instead of a skip. This task runs no target
+checkout, author session or agent. The existing publish job verifies
+the selection and current head, then performs the review request and
+bounded wait without publishing a commit. If the head moved after
+selection it stands down with a warning. The select job retains its
+read permission, and the publish step alone receives the optional
+Copilot review token (§10.4). Before writing a marker, requesting a
+review or changing the refusal notice, the publisher re-reads the
+issue and applies the listed-author policy recorded by selection. A
+refusal or failed read withholds those writes.
+
+Exact, bot-authored markers on the pull request count requests from this
+task; each marker binds to its head SHA. An unanswered request younger than
+`DEFAULT_WAIT_MINUTES` suppresses another entry. Per head there are at
+most three requests in total (the publish request, its one retry, and
+requests from this task), of which at most two may come from this task. A
+refused request, including a lapsed review token, is not retried; a head
+at either bound remains a skipped unreviewed head for a human to see.
+Marker reads fail closed, and the publisher checks the bound again
+before requesting to cover concurrent runs.
+
+With no other outstanding work, selection may request an independent
+review entry; an exception is a bot round whose latest outcome was
+`abstain`, whose reason explicitly names a missing or failed Copilot
+review, and whose footer records a `pending` or `failed` review. That
+footer hands the head to the same request path instead of repeating
+an author session, unless a maintainer added an instruction after the
+abstention. A pending request, unsettled or inherited
+checks, infrastructure failures, and a refused request remain
+human-visible skips. When the review arrives with findings, the next
+scan selects a normal `revise` round; a clean review leaves the pull
+request done.
+
+`unreviewed_heads.py` lists heads that reach the bound or whose request
+GitHub refused, with their count and the refusal count, in the
+selection summary and in `report.md` and `report.json`. The list reaches
+the report as a file, not a job output: a scan may skip hundreds of
+heads, more JSON than one environment string holds (`E2BIG`). The
+report job fetches the select job's evidence artifact by ID, without
+failing the job when the fetch does, and passes `unreviewed-heads.json`
+on when its bytes match the select job's `unreviewed_sha256`; otherwise
+it warns and the report omits the list. The report prints an entry when
+it names a pull request of the owner with one of the two reasons, and
+counts the rest, an unreadable file as one. The report also lists each
+independent review entry and its final outcome in `report.md` and
+`report.json`.
 
 Whatever the way in, the candidate must be the bot's own: open, opened
 by the App, head in the designated fork (§4.3) on a

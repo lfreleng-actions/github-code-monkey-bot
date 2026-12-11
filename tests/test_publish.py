@@ -1401,6 +1401,68 @@ class RunPushRevisionTest(NoNetworkCase):
         for mock in writes.values():
             mock.assert_not_called()
 
+    def test_published_revision_does_not_carry_the_old_head_review(self) -> None:
+        """A newly published head cannot inherit the selected head's verdict."""
+        check = revision_check()
+        result: dict[str, Any] = {
+            "verdict": "proposed",
+            "warnings": [],
+            "reasons": [],
+            "commits": [],
+            "review": review_record("clean", commit_id=HEAD),
+        }
+        args = argparse.Namespace(
+            fork_missing=False,
+            dry_run=False,
+            mode="pull-requests",
+            workdir=self.root,
+        )
+
+        def unexpected(*_args: Any, **_kwargs: Any) -> None:
+            raise AssertionError("unexpected publish failure")
+
+        with (
+            patch.object(
+                publish.revision_publish, "closed_pull_request", return_value=None
+            ),
+            patch.object(publish.recheck, "listed_refusal", return_value=None),
+            patch.object(refs, "require_fork"),
+            patch.object(refs, "sync_fork"),
+            patch.object(
+                publish.revision_publish, "already_moved", return_value=[NEW_HEAD]
+            ),
+        ):
+            published = publish.revision_publish.run_push(
+                args, check, result, fail=unexpected
+            )
+        self.assertEqual(published["commits"], [NEW_HEAD])
+        self.assertIsNone(published["review"])
+
+    def test_handoff_keeps_the_selected_head_review(self) -> None:
+        """A handoff that publishes no head preserves its review context."""
+        selected = review_record("failed", commit_id=HEAD)
+        result: dict[str, Any] = {
+            "verdict": "handoff",
+            "warnings": [],
+            "reasons": [],
+            "commits": [],
+            "review": selected,
+        }
+        args = argparse.Namespace(
+            fork_missing=False,
+            dry_run=False,
+            mode="pull-requests",
+            workdir=self.root,
+        )
+
+        def unexpected(*_args: Any, **_kwargs: Any) -> None:
+            raise AssertionError("unexpected publish failure")
+
+        published = publish.revision_publish.run_push(
+            args, revision_check(), result, fail=unexpected
+        )
+        self.assertIs(published["review"], selected)
+
     def test_an_unlisted_issue_author_is_a_rejection(self) -> None:
         """The live re-read refuses before any write when the list no longer admits."""
         self.listed_refusal.return_value = publish.recheck.Refusal(
@@ -2116,6 +2178,43 @@ class RunRespondTest(NoNetworkCase):
         self.assertEqual(
             publish.base_result(args, data)["pending"], "2026-10-02T00:00:00Z"
         )
+
+    def test_abstention_result_keeps_head_bound_review_state(self) -> None:
+        """A missing or failed selected review reaches the outcome footer."""
+        model = import_module("proposal_model")
+        entry = {
+            "repository": REPOSITORY,
+            "number": 7,
+            "branch": BRANCH,
+            "base_sha": BASE,
+            "default_branch": "main",
+            "fork_org": FORK_ORG,
+            "fork_repository": FORK,
+            "task": "revise",
+            "rebase_sha": BASE,
+            "round": 2,
+            "pull_request": {"number": 41, "url": "u", "head_sha": HEAD},
+        }
+        args = argparse.Namespace(
+            run_attempt=1, author_session="", dry_run=False, mode="pull-requests"
+        )
+        for selected, refused, token in (
+            (None, False, "pending"),
+            (None, True, "pending/not-requested"),
+            (review_record("failed", commit_id=HEAD), False, "failed"),
+        ):
+            with self.subTest(token=token):
+                check = model.Check.from_entry(
+                    "repo-7",
+                    {
+                        **entry,
+                        "review": selected,
+                        "review_request_refused": refused,
+                    },
+                ).to_json()
+                result = publish.base_result(args, {**check, "verdict": "abstain"})
+                self.assertEqual(result["review"]["commit_id"], HEAD)
+                self.assertEqual(review_outcome.review_token(result), token)
 
     def test_an_unanswered_resolved_thread_stays_pending(self) -> None:
         """A word whose reply was left out or refused is the footer's ``pending``.
@@ -4149,6 +4248,39 @@ class ReportRowTest(unittest.TestCase):
 
 class RunReportTest(NoNetworkCase):
     """``run_report`` merges nested result files into one table."""
+
+    def test_review_only_entries_report_their_outcome(self) -> None:
+        """A review-only request appears in Markdown and JSON without a proposal."""
+        results = self.root / "results" / "alpha-7"
+        results.mkdir(parents=True)
+        item = result_json(
+            key="alpha-7",
+            task="review",
+            verdict="review-only",
+            repository="org/alpha",
+            issue=7,
+            pull_request_url="https://github.com/org/alpha/pull/41",
+            review=review_record("failed"),
+            review_only_outcome="failed",
+        )
+        (results / "result.json").write_text(json.dumps(item), encoding="utf-8")
+        md, out = self.root / "report.md", self.root / "report.json"
+        reporting.run_report(
+            argparse.Namespace(results=results.parent, output_md=md, output_json=out)
+        )
+        report = json.loads(out.read_text(encoding="utf-8"))
+        self.assertIn("### Review-only requests: 1", md.read_text(encoding="utf-8"))
+        self.assertEqual(
+            report["review_only_entries"],
+            [
+                {
+                    "repository": "org/alpha",
+                    "issue": 7,
+                    "pull_request_url": "https://github.com/org/alpha/pull/41",
+                    "outcome": "failed",
+                }
+            ],
+        )
 
     def test_states_the_revision_disclosure_once(self) -> None:
         """The summary says, once, how review findings are answered."""
