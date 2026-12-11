@@ -464,7 +464,7 @@ class AuthorJobContracts(ReusableWorkflowCase):
             strategy["max-parallel"], "fromJSON(needs.select.outputs.max_parallel)"
         )
         self.assert_expression(
-            strategy["matrix"], "fromJSON(needs.select.outputs.matrix)"
+            strategy["matrix"], "fromJSON(needs.select.outputs.agent_matrix)"
         )
         self.assert_expression(author["if"], "needs.select.outputs.run_agent == 'true'")
 
@@ -1376,33 +1376,35 @@ class RevisionContracts(ReusableWorkflowCase):
         respond = self.step("publish", "respond")
         self.assertNotIn("steps.check.outputs.verdict", str(respond["if"]))
 
-    def test_publish_serialises_per_pull_request(self) -> None:
-        """One publish at a time per pull request, across named and scanned runs.
+    def test_publish_serialises_per_issue(self) -> None:
+        """Issue publication, revisions and review recovery share one lock.
 
         The workflow-level groups keep runs apart by their target
         lists; two lists that overlap on one pull request, or a scan
-        and a named run, still reach it together. The retitle, push,
-        restore and respond writes of a revision must not interleave
-        with another run's, so the publish job locks on the pull
-        request it revises, and a new issue's publish on its issue.
-        A dry run writes nothing and locks within its own run.
+        and a named run, still reach it together. Initial publication,
+        a revision and review-only recovery for the issue's pull
+        request must not interleave, so every publish task locks on
+        the issue number. A dry run writes nothing and locks within
+        its own run.
         """
         publish = self.jobs["publish"]
         concurrency = cast(dict[str, Any], publish["concurrency"])
         group = unwrap(str(concurrency["group"]))
-        self.assertIn("inputs.dry_run", group)
-        self.assertIn("github.run_id", group)
-        self.assertIn("matrix.repository", group)
-        self.assertIn("matrix.task", group)
-        self.assertIn("matrix.pull_number", group)
-        self.assertIn("matrix.number", group)
+        self.assertEqual(
+            group,
+            "inputs.dry_run"
+            " && format('code-monkey-publish-dry-run-{0}-{1}', github.run_id, matrix.key)"
+            " || format('code-monkey-publish-{0}-issue-{1}',"
+            " matrix.repository, matrix.number)",
+        )
+        self.assertNotIn("matrix.pull_number", group)
         self.assertIs(concurrency["cancel-in-progress"], False)
         self.assertEqual(concurrency["queue"], "max")
 
     def test_matrix_carries_the_revision_fields_shape_checked(self) -> None:
         """head_sha and task are checked before any step reads them."""
         guard = flatten(self.step("publish", "Require trusted provenance")["run"])
-        self.assertIn('[[ "$TASK" =~ ^(issue|revise)$ ]]', guard)
+        self.assertIn('[[ "$TASK" =~ ^(issue|revise|review)$ ]]', guard)
         self.assertIn('[[ "$HEAD_SHA" =~ ^([0-9a-f]{40})?$ ]]', guard)
 
 
@@ -1422,39 +1424,82 @@ class ReviewGateContracts(ReusableWorkflowCase):
         self.assertEqual(inputs["request_review"]["type"], "boolean")
         self.assertIs(inputs["request_review"]["default"], True)
 
+    def test_review_only_task_uses_the_publish_review_step(self) -> None:
+        """A review-only matrix entry runs no agent and only requests/waits."""
+        author = self.jobs["author"]
+        self.assert_expression(
+            author["strategy"]["matrix"], "fromJSON(needs.select.outputs.agent_matrix)"
+        )
+        self.assertIn(
+            'select(.task != "review")',
+            flatten(self.step("select", "chosen")["run"]),
+        )
+        publish = self.jobs["publish"]
+        self.assert_expression(
+            publish["strategy"]["matrix"],
+            "fromJSON(needs.select.outputs.publish_matrix)",
+        )
+        selected = flatten(self.step("select", "chosen")["run"])
+        self.assertIn('select(.task != "review" or $include_review)', selected)
+        for name in (
+            "fetch",
+            "check",
+            "fork",
+            "fork-state",
+            "push",
+            "comment-token",
+        ):
+            condition = self.step("publish", name).get("if", "")
+            with self.subTest(step=name):
+                self.assertIn("matrix.task != 'review'", str(condition))
+        review = self.step("publish", "review-request")
+        self.assertIn('if [ "$TASK" = review ]', flatten(review["run"]))
+        self.assertIn("publish.py review-only", flatten(review["run"]))
+        self.assertIn("publish.py review-request", flatten(review["run"]))
+        self.assertIn("publish.py review-await", flatten(review["run"]))
+        self.assertIn(
+            "steps.push.outcome == 'success'",
+            unwrap(str(self.step("publish", "open")["if"])),
+        )
+        self.assertIn(
+            "matrix.task == 'revise'",
+            unwrap(str(self.step("publish", "respond")["if"])),
+        )
+        self.assertIn(
+            "steps.check.outputs.verdict == 'proposed'",
+            unwrap(str(self.step("publish", "fork-token")["if"])),
+        )
+
     def test_request_uses_the_pull_request_token_after_open(self) -> None:
-        """The request runs once the pull request is open, falling back to its token."""
+        """The request runs for an opened PR or a selected review-only head."""
         step = self.step("publish", "review-request")
         condition = unwrap(str(step["if"]))
         self.assertIn("steps.open.outcome == 'success'", condition)
+        self.assertIn("matrix.task == 'review'", condition)
         self.assertIn("needs.select.outputs.request_review == 'true'", condition)
-        self.assertIn("steps.pr-token.outputs.token", unwrap(step["env"]["GH_TOKEN"]))
+        self.assertIn("steps.pr-token.outcome == 'success'", condition)
+        self.assertIn("steps.pr-token-identity.outcome == 'success'", condition)
+        self.assertIn("steps.provenance.outcome == 'success'", condition)
+        self.assert_expression(step["env"]["GH_TOKEN"], "github.token")
+        self.assertIn(
+            "steps.pr-token.outputs.token",
+            unwrap(step["env"]["REVIEW_REQUEST_TOKEN"]),
+        )
         self.assertIn("publish.py review-request", flatten(step["run"]))
         self.assertLess(
             self.position("publish", "open"), self.position("publish", "review-request")
         )
 
-    def test_wait_reads_with_the_native_token_and_fits_the_job(self) -> None:
-        """The wait reads a public target with the job's own token, within its budget."""
-        step = self.step("publish", "review")
-        condition = unwrap(str(step["if"]))
-        self.assertIn("steps.open.outcome == 'success'", condition)
-        self.assertIn("needs.select.outputs.request_review == 'true'", condition)
-        self.assert_expression(step["env"]["GH_TOKEN"], "github.token")
-        script = flatten(step["run"])
-        self.assertIn("publish.py review-await", script)
-        found = re.search(r"--wait-minutes (\d+)", script)
-        assert found is not None
-        wait = int(found.group(1))
-        self.assertGreaterEqual(wait, 15)
-        # The job must outlast the wait, its read reserve (under ten
-        # minutes) and the twenty minutes the rest of the job had.
-        self.assertGreaterEqual(self.jobs["publish"]["timeout-minutes"], wait + 30)
-        order = [
-            self.position("publish", name)
-            for name in ("open", "review-request", "review", "Comment on the issue")
-        ]
-        self.assertEqual(order, sorted(order))
+    def test_request_and_wait_share_one_token_scoped_step(self) -> None:
+        """Request, one retry and wait share the publish step's bounded token scope."""
+        step = self.step("publish", "review-request")
+        self.assertIn("publish.py review-await", flatten(step["run"]))
+        self.assertIn("publish.py review-only", flatten(step["run"]))
+        self.assertGreaterEqual(self.jobs["publish"]["timeout-minutes"], 30)
+        self.assertLess(
+            self.position("publish", "review-request"),
+            self.position("publish", "Comment on the issue"),
+        )
 
     def test_request_prefers_the_review_token(self) -> None:
         """A Copilot user's token asks when the caller holds one; else the App's.
@@ -1466,7 +1511,7 @@ class ReviewGateContracts(ReusableWorkflowCase):
         step = self.step("publish", "review-request")
         env = cast(dict[str, Any], step["env"])
         self.assert_expression(
-            env["GH_TOKEN"],
+            env["REVIEW_REQUEST_TOKEN"],
             "secrets.copilot_review_token != '' && secrets.copilot_review_token"
             " || steps.pr-token.outputs.token",
         )
@@ -1491,9 +1536,6 @@ class ReviewGateContracts(ReusableWorkflowCase):
         outside = {key: value for key, value in step.items() if key != "env"}
         self.assertNotIn("secrets.copilot_review_token", dumped(outside))
         # The wait keeps the job's own token: the target is public.
-        self.assertEqual(
-            SECRET_REFERENCE.findall(dumped(self.step("publish", "review"))), []
-        )
         self.assertEqual(
             Counter(SECRET_REFERENCE.findall(dumped(self.jobs["author"]))),
             Counter({"secrets.copilot_token": 1}),
@@ -1525,12 +1567,11 @@ class ReviewGateContracts(ReusableWorkflowCase):
         with_ = cast(dict[str, Any], cron["jobs"]["code-monkey"]["with"])
         self.assert_expression(with_["request_review"], "inputs.request_review")
 
-    def test_wait_reads_the_checks_with_the_native_token_alone(self) -> None:
-        """The checks share the wait's step and token; no secret reaches it (#110)."""
-        step = self.step("publish", "review")
-        self.assert_expression(step["env"]["GH_TOKEN"], "github.token")
-        self.assertEqual(set(step["env"]), {"GH_TOKEN", "STALE_MINUTES"})
-        self.assertNotIn("secrets.", dumped(step))
+    def test_review_wait_is_in_the_same_bounded_token_step(self) -> None:
+        """The retry and wait share one step, while no other step sees the secret."""
+        step = self.step("publish", "review-request")
+        self.assertIn("publish.py review-await", flatten(step["run"]))
+        self.assertIn("REVIEW_MARKER_TOKEN", step["env"])
         self.assertNotIn("continue-on-error", step)
 
     def test_probe_reads_mergeability_after_the_review_gate(self) -> None:
@@ -1550,7 +1591,7 @@ class ReviewGateContracts(ReusableWorkflowCase):
         self.assertIn("--output artefacts/result.json", script)
         order = [
             self.position("publish", name)
-            for name in ("open", "review", "merge-probe", "comment-token")
+            for name in ("open", "review-request", "merge-probe", "comment-token")
         ]
         self.assertEqual(order, sorted(order))
 
@@ -1566,6 +1607,7 @@ class PublishJobContracts(ReusableWorkflowCase):
         self.assertIn("!cancelled()", condition)
         self.assertIn("needs.select.result == 'success'", condition)
         self.assertIn("needs.select.outputs.run_agent == 'true'", condition)
+        self.assertIn("needs.select.outputs.run_review == 'true'", condition)
         self.assertEqual(
             publish["permissions"],
             {"actions": "read", "checks": "read", "contents": "read"},
@@ -1675,7 +1717,7 @@ class PublishJobContracts(ReusableWorkflowCase):
     def test_every_entry_uploads_a_result(self) -> None:
         """A failure before push still leaves a typed result for the report."""
         ensure = self.step("publish", "Ensure a result exists")
-        self.assertEqual(ensure["if"], "always()")
+        self.assertEqual(ensure["if"], "always() && matrix.task != 'review'")
         script = squash(str(ensure["run"]))
         self.assertIn("if [ -s artefacts/result.json ]; then", script)
         self.assertIn('verdict: "publish-failed"', script)
@@ -1928,7 +1970,7 @@ class PublishJobContracts(ReusableWorkflowCase):
                 "Fetch and accept bounded proposal",
                 "Check proposal offline",
                 "Check fork exists",
-                "Await Copilot review",
+                "Request and await Copilot review",
                 "Probe mergeability",
             ],
         )
@@ -2354,7 +2396,7 @@ class ForkPreparationContracts(ReusableWorkflowCase):
         self.assertIn("monkey-assets/scripts/fork_pool.py prepare", script)
         self.assertIn("--config monkey-assets/config/fork-orgs.json", script)
         env = cast(dict[str, Any], prepare["env"])
-        self.assert_expression(env["MATRIX"], "needs.select.outputs.matrix")
+        self.assert_expression(env["MATRIX"], "needs.select.outputs.agent_matrix")
         self.assert_expression(env["ORG"], "inputs.org")
         self.assertLess(
             self.position("forks", "Require trusted provenance"),
@@ -2432,6 +2474,16 @@ class ForkPreparationContracts(ReusableWorkflowCase):
 class SelectAndReportContracts(ReusableWorkflowCase):
     """Trusted selection outputs, org-wide read mint, result gathering."""
 
+    def test_review_request_input_reaches_selection(self) -> None:
+        """The selector receives the review-request switch it passes to argparse."""
+        select = self.step("select", "Select issues")
+        env = cast(dict[str, Any], select["env"])
+        self.assert_expression(env["REQUEST_REVIEW"], "inputs.request_review")
+        self.assertIn(
+            'extra+=(--request-review "$REQUEST_REVIEW")',
+            flatten(select["run"]),
+        )
+
     def test_select_publishes_the_full_provenance_set(self) -> None:
         """Every value downstream jobs trust is an output of the select job."""
         outputs = cast(dict[str, Any], self.jobs["select"]["outputs"])
@@ -2445,8 +2497,11 @@ class SelectAndReportContracts(ReusableWorkflowCase):
                 "guidance_sha256",
                 "count",
                 "matrix",
+                "agent_matrix",
+                "publish_matrix",
                 "antagonistic_grants",
                 "run_agent",
+                "run_review",
                 "unreviewed_sha256",
                 "author_timeout",
                 "agent_timeout",
@@ -4698,17 +4753,20 @@ class StaleStatusContracts(ReusableWorkflowCase):
         for job, step, source in (
             ("select", "Select issues", "inputs.stale_status_minutes"),
             # The effective value, which a hand-back may inherit (#241).
-            ("publish", "review", "needs.select.outputs.stale_status_minutes"),
+            (
+                "publish",
+                "review-request",
+                "needs.select.outputs.stale_status_minutes",
+            ),
         ):
             with self.subTest(step=step):
                 found = self.step(job, step)
-                env = cast(dict[str, Any], found["env"])
-                self.assert_expression(env["STALE_MINUTES"], source)
+                self.assertIn(source, dumped(found))
                 run = flatten(found["run"])
                 self.assertIn(
                     "--stale-statuses monkey-assets/config/stale-statuses.txt", run
                 )
-                self.assertIn('--stale-status-minutes "$STALE_MINUTES"', run)
+                self.assertIn("--stale-status-minutes", run)
 
 
 class InterfaceContracts(ReusableWorkflowCase):

@@ -105,6 +105,7 @@ def base_result(args: argparse.Namespace, check: dict[str, Any]) -> dict[str, An
         "models_dropped": check.get("models_dropped") or 0,
         "task": check.get("task") or "issue",
         "pull_number": check.get("pull_number") or None,
+        "review": check.get("review"),
         "round_summary": check.get("round_summary") or None,
         **{k: check.get(k) or 0 for k in ("round", "max_rounds")},
         # Every outcome's footer records the grant, so a failed round
@@ -394,7 +395,7 @@ def write_open(args: argparse.Namespace) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Describe the eight commands, each bound to its handler."""
+    """Describe the publisher commands, each bound to its handler."""
     return publish_cli.build_parser(
         write_check, write_push, write_open, description=__doc__
     )

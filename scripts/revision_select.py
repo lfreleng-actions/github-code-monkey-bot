@@ -21,15 +21,17 @@ from typing import Any
 
 import antagonistic_grant as grants
 import bot_github as github
-import check_reads
 import inherited_checks
 import issue_authors as authors
 import issue_reads as reads
+import revision_outstanding
 import revision_pull
 import revision_reads as revisions
+import revision_review_only
 import round_reads as rounds_of
 import thread_reads
 import unreviewed_heads
+from revision_outstanding import Findings
 from selection_skip import Skip
 from stale_statuses import OFF
 from stale_statuses import Rule as StaleRule
@@ -56,6 +58,7 @@ class Inputs:
     stale: StaleRule = OFF
     # The listed issue authors; empty lists no one, so every round skips.
     listed: frozenset[str] | None = frozenset()
+    request_review: bool = True
 
 
 @dataclass(frozen=True)
@@ -67,13 +70,15 @@ class Prefetch:
 
 
 @dataclass(frozen=True)
-class Findings:
-    """What the head's reviewers said: threads, verdicts, a hand-back and checks."""
+class RoundChoice:
+    """The evidence and task selected for a pull-request head."""
 
-    threads: thread_reads.ThreadPacket
-    verdict: dict[str, Any] | None
-    checks: check_reads.CheckPacket
-    handback: dict[str, Any] | None = None
+    findings: Findings
+    rebase_sha: str
+    review_entry: dict[str, Any] | None
+    segment_round: int
+    reasons: list[str]
+    task: str
 
 
 def read_findings(
@@ -127,72 +132,64 @@ def review_id_of(handback: dict[str, Any] | None) -> int | None:
     return None if handback is None else int(handback["review_id"])
 
 
-def outstanding(
-    pull: dict[str, Any],
-    findings: Findings,
-    *,
-    repository: str,
-    since: str | None,
-    listed: frozenset[str] | None = frozenset(),
-) -> list[str]:
-    """Why the pull request needs a round, by the organisation definition.
-
-    Work is outstanding when a thread from Copilot, a listed App or a
-    maintainer is unresolved, when Copilot's review of the head has
-    findings, when an antagonistic review of the head handed it back
-    after the last round's watermark, when a check on the head
-    failed, outside the exclusion list, not at the egress agent and
-    not on the default branch head too (``inherited_checks``), when
-    the head conflicts with the default branch, so no CI ran on it, or
-    when a maintainer
-    commented on the issue or the pull request after the bot's last
-    round; on the issue, only a ``listed`` author's comment counts, as
-    only theirs reaches the packet. A maintainer's word on a review
-    thread after that round, an opener or a reply, on a resolved
-    thread as on an open one, counts as a comment, since the issue and
-    pull request comments do not carry it; the thread
-    reads heard it over every thread, the packet's bounds aside. So
-    does an older word on a resolved thread that no reply of the bot's
-    there answers, or that the last round carried and left
-    unanswered (its footer's ``pending``). A
-    stale status (``stale_statuses``) is no work. A head with nothing
-    else skips (``scan_reasons``): as still running while its checks
-    have yet to finish, stale statuses aside, as inherited when the
-    default branch head fails them too, as needing a re-run when its
-    only failures are infrastructure, as unreviewed when Copilot has
-    not reviewed it, and as done when its review is clean. A
-    ``mergeable`` that never settled is no work on its own, so a
-    GitHub hiccup cannot spend rounds.
-    """
-    packet, verdict = findings.threads, findings.verdict
-    issue = int(pull["issue"])
-    reasons: list[str] = []
-    total = len(packet.threads) + packet.dropped - packet.resolved
-    if total:
-        reasons.append(f"{total} unresolved review thread(s)")
-    if verdict is not None and verdict.get("verdict") == "findings":
-        reasons.append("Copilot's review of the head has findings")
-    handback = revisions.unanswered(findings.handback, since)
-    if handback is not None:
-        reasons.append(f"antagonistic review round {handback['round']} handed back")
-    if findings.checks.outstanding:
-        reasons.append("failing checks")
-    if pull.get("mergeable") is False:
-        reasons.append("conflicts with the default branch")
-    for number, what, only in (
-        (issue, "issue", listed),
-        (int(pull["number"]), "pull request", None),
-    ):
-        if rounds_of.newer_member_comment(repository, number, since, only):
-            reasons.append(f"a maintainer commented on the {what} since the last round")
-    if packet.maintainer_since:
-        reasons.append("a maintainer commented on a review thread since the last round")
-    if packet.unanswered:
-        reasons.append(
-            f"a maintainer commented on {packet.unanswered} resolved review"
-            " thread(s) the bot has not answered"
+def choose_round(
+    inputs: Inputs,
+    target: revision_pull.OpenPull,
+    history: rounds_of.RoundHistory,
+    granted: dict[str, Any],
+    explicit: bool,
+    require_outstanding: bool,
+) -> RoundChoice:
+    """Read the head and choose its author round or independent review task."""
+    repository, pull = target.repository, target.pull
+    cap_skip: Skip | None = None
+    try:
+        next_segment_round(repository, pull, history, inputs, None, granted)
+    except Skip as exc:
+        cap_skip = exc
+    if cap_skip is not None:
+        verdict = revisions.latest_review(
+            repository, int(pull["number"]), str(pull["head_sha"])
         )
-    return reasons
+        if verdict is not None and verdict.get("verdict") not in ("pending", "failed"):
+            raise cap_skip
+    branch = str(target.meta["default_branch"])
+    rebase_sha = reads.branch_head(repository, branch)
+    findings = read_findings(repository, pull, history, inputs, rebase_sha)
+    review_entry = revision_review_only.review_only_entry(
+        repository,
+        pull,
+        findings,
+        history,
+        revision_review_only.RequestOptions(
+            str(inputs.bot["login"]), inputs.request_review, inputs.listed
+        ),
+    )
+    if review_entry is not None:
+        return RoundChoice(
+            findings,
+            rebase_sha,
+            review_entry,
+            history.segment + 1,
+            ["Copilot review missing or failed"],
+            "review",
+        )
+    if cap_skip is not None:
+        raise cap_skip
+    segment = next_segment_round(repository, pull, history, inputs, findings, granted)
+    reasons = (
+        ["named by the operator"]
+        if explicit and not require_outstanding
+        else scan_reasons(
+            pull,
+            findings,
+            history,
+            branch,
+            repository=repository,
+            listed=inputs.listed,
+        )
+    )
+    return RoundChoice(findings, rebase_sha, None, segment, reasons, TASK)
 
 
 def build_entry(
@@ -233,22 +230,8 @@ def build_entry(
     if continues and continues not in history.published:
         raise Skip("the run that dispatched this continuation published no round here")
     granted = target.grant_fields(grant, history.last_params, inputs.reviewers)
-    # Skips a capped pull request before the packet's reads.
-    next_segment_round(repository, pull, history, inputs, None, granted)
-    branch = str(meta["default_branch"])
-    rebase_sha = reads.branch_head(repository, branch)
-    findings = read_findings(repository, pull, history, inputs, rebase_sha)
-    # The hand-back may have changed since the cap read it; decide on
-    # the one the packet carries.
-    segment_round = next_segment_round(
-        repository, pull, history, inputs, findings, granted
-    )
-    reasons = (
-        ["named by the operator"]
-        if explicit and not require_outstanding
-        else scan_reasons(
-            pull, findings, history, branch, repository=repository, listed=inputs.listed
-        )
+    choice = choose_round(
+        inputs, target, history, granted, explicit, require_outstanding
     )
     details = packet_of(
         read_issue(repository, issue) if prefetched is None else prefetched.details,
@@ -258,25 +241,31 @@ def build_entry(
     )
     return {
         "key": f"{meta['name']}-{issue}",
-        "task": TASK,
+        "task": choice.task,
         "repository": repository,
         "repo_name": meta["name"],
         "number": issue,
         "default_branch": meta["default_branch"],
         **details,
-        **target.entry_fields(rebase_sha),
+        **target.entry_fields(choice.rebase_sha),
         "round": highest + 1,
-        "segment_round": segment_round,
+        "segment_round": choice.segment_round,
         "stale_rounds": history.stale,
         "max_rounds": inputs.max_rounds,
+        "bot_login": login,
+        **(choice.review_entry or {}),
         **granted,
-        "round_reasons": reasons,
+        "round_reasons": choice.reasons,
         "rounds": rounds,
-        "threads": findings.threads.threads,
-        "threads_dropped": findings.threads.dropped,
-        "review": findings.verdict,
-        "antagonistic_review": findings.handback,
-        **findings.checks.entry_fields(),
+        "threads": choice.findings.threads.threads,
+        "threads_dropped": choice.findings.threads.dropped,
+        "review": choice.findings.verdict,
+        "review_request_refused": (
+            history.last_review == unreviewed_heads.REFUSED_TOKEN
+            or history.last_attempt_review == unreviewed_heads.REFUSED_TOKEN
+        ),
+        "antagonistic_review": choice.findings.handback,
+        **choice.findings.checks.entry_fields(),
         **rounds_of.conversation(repository, issue, pull_number, since, inputs.listed),
     }
 
@@ -366,8 +355,12 @@ def scan_reasons(
     footer records one, so the scan records it rather than reading it
     as done: no round can request a review (DESIGN.md section 20.1).
     """
-    reasons = outstanding(
-        pull, findings, repository=repository, since=history.since, listed=listed
+    reasons = revision_outstanding.outstanding(
+        pull,
+        findings,
+        repository=repository,
+        since=history.since,
+        listed=listed,
     )
     if not reasons:
         if findings.checks.unsettled:
@@ -376,7 +369,10 @@ def scan_reasons(
             raise Skip(inherited_checks.skip_reason(default_branch))
         if findings.checks.infrastructure:
             raise Skip(INFRASTRUCTURE_ONLY)
-        if findings.verdict is None:
+        if findings.verdict is None or findings.verdict.get("verdict") in (
+            "pending",
+            "failed",
+        ):
             raise Skip(unreviewed_heads.reason(history.last_review))
         raise Skip("nothing outstanding")
     # After a handoff the threads the agent disputed stay open on

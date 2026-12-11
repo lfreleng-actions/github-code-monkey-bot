@@ -8,10 +8,12 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from datetime import UTC, datetime
 from importlib import import_module
 from pathlib import Path
 from typing import Any
@@ -232,7 +234,7 @@ class RequestMutationTest(unittest.TestCase):
             [(f"repos/{REPO}/pulls/41",), (f"repos/{REPO}/pulls/41",)],
         )
         # The events are read before the mutation and again after it.
-        self.assertEqual(reads.endpoints, [EVENTS, EVENTS])
+        self.assertEqual(reads.endpoints, [EVENTS, REVIEWS, EVENTS])
         gql.assert_called_once()
         query, variables = gql.call_args.args
         self.assertIn("requestReviewsByLogin", query)
@@ -298,7 +300,7 @@ class RequestMutationTest(unittest.TestCase):
             reviews=[copilot(3, OTHER, "x", "2026-11-01T16:05:00Z")],
         )
         self.assertIsNone(self.outcome(reads).warning)
-        self.assertEqual(reads.endpoints, [EVENTS, REVIEWS])
+        self.assertEqual(reads.endpoints, [EVENTS, REVIEWS, REVIEWS])
         # With no Copilot review at all, the request is pending too.
         self.assertIsNone(self.outcome(Reads([earlier])).warning)
 
@@ -315,7 +317,7 @@ class RequestMutationTest(unittest.TestCase):
             later_reviews=[copilot(3, OTHER, "x", "2026-11-01T16:05:00Z")],
         )
         self.assertIsNone(self.outcome(reads).warning)
-        self.assertEqual(reads.endpoints, [EVENTS, REVIEWS, REVIEWS])
+        self.assertEqual(reads.endpoints, [EVENTS, REVIEWS, REVIEWS, REVIEWS])
         self.assertEqual(self.slept(), [])
         # A retried check that still fails names the failure.
         reads = Reads([earlier, EARLIER], reviews=BAD_GATEWAY)
@@ -323,13 +325,15 @@ class RequestMutationTest(unittest.TestCase):
         assert warning is not None
         self.assertIn("could not confirm", warning)
         self.assertIn("HTTP 502", warning)
-        # A retried check that finds the request answered proves nothing.
+        # A later read that recovers but proves no request stays unverified.
         reads = Reads(
             [earlier, EARLIER],
             reviews=BAD_GATEWAY,
             later_reviews=[copilot(3, OTHER, "x", "2026-11-01T16:20:00Z")],
         )
-        self.assertEqual(self.outcome(reads).warning, request.UNVERIFIED_REQUEST)
+        warning = self.outcome(reads).warning
+        assert warning is not None
+        self.assertEqual(warning, request.UNVERIFIED_REQUEST)
 
     def test_a_withdrawn_request_is_not_pending(self) -> None:
         """A removal newer than the request leaves nothing pending."""
@@ -342,9 +346,48 @@ class RequestMutationTest(unittest.TestCase):
         self.assertEqual(self.outcome(reads).warning, request.UNVERIFIED_REQUEST)
 
     def test_head_review_without_the_event_counts(self) -> None:
-        """A fast review of the head clears the pending request."""
-        reads = Reads([EARLIER], reviews=[copilot(3, HEAD, "x")])
-        self.assertIsNone(self.outcome(reads).warning)
+        """Only a review newer than the pre-request baseline proves success."""
+        stale = Reads(
+            [EARLIER],
+            reviews=[copilot(3, HEAD, "x")],
+            later_reviews=[copilot(3, HEAD, "x")],
+        )
+        self.assertEqual(self.outcome(stale).warning, request.UNVERIFIED_REQUEST)
+        newer = Reads(
+            [EARLIER],
+            reviews=[copilot(3, HEAD, "x")],
+            later_reviews=[copilot(4, HEAD, "x")],
+        )
+        self.assertIsNone(self.outcome(newer).warning)
+
+    def test_request_credential_is_scoped_to_the_mutation(self) -> None:
+        """Public reads keep the native token while only the mutation switches."""
+        read_tokens: list[str | None] = []
+        mutation_tokens: list[str | None] = []
+        reads = sent()
+
+        def listing(endpoint: str) -> list[dict[str, Any]]:
+            read_tokens.append(os.environ.get("GH_TOKEN"))
+            return reads(endpoint)
+
+        def mutate(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            mutation_tokens.append(os.environ.get("GH_TOKEN"))
+            return MUTATED
+
+        with (
+            patch.dict(
+                os.environ,
+                {"GH_TOKEN": "native", "REVIEW_REQUEST_TOKEN": "request"},
+            ),
+            patch.object(github, "api_object", return_value=PULL),
+            patch.object(github, "api_list", side_effect=listing),
+            patch.object(github, "graphql", side_effect=mutate),
+        ):
+            request.request_review(REPO, 41, HEAD)
+            self.assertEqual(os.environ["GH_TOKEN"], "native")
+        self.assertTrue(read_tokens)
+        self.assertEqual(set(read_tokens), {"native"})
+        self.assertEqual(mutation_tokens, ["request"])
 
     def test_mutation_error_is_a_log_safe_warning(self) -> None:
         """A GraphQL error that verification does not overturn is log-safe."""
@@ -431,13 +474,20 @@ class RequestMutationTest(unittest.TestCase):
         assert warning is not None
         self.assertIn("could not confirm", warning)
         self.assertIn("HTTP 502", warning)
-        # A review of the head still proves it.
+        # With no baseline review read, even a same-head review is not proof.
         reads = Reads(BAD_GATEWAY, reviews=[copilot(3, HEAD, "x")])
-        self.assertIsNone(self.outcome(reads).warning)
+        warning = self.outcome(reads).warning
+        assert warning is not None
+        self.assertIn("could not confirm", warning)
 
     def test_a_failed_verification_read_still_takes_a_head_review(self) -> None:
-        """The events read fails after the mutation, but a review of the head proves it."""
-        reads = Reads([EARLIER], BAD_GATEWAY, reviews=[copilot(3, HEAD, "x")])
+        """A new head review proves success when the prior baseline was readable."""
+        reads = Reads(
+            [EARLIER],
+            BAD_GATEWAY,
+            reviews=[],
+            later_reviews=[copilot(3, HEAD, "x")],
+        )
         self.assertIsNone(self.outcome(reads).warning)
 
     def test_a_copilot_review_without_a_time_is_never_pending(self) -> None:
@@ -525,6 +575,344 @@ class AwaitReviewTest(unittest.TestCase):
             )
         self.assertEqual(verdict.verdict, "clean")
         self.assertEqual(review_id, 7)
+        self.assertEqual(clock.sleeps, [review.POLL_SECONDS])
+
+    def test_error_review_retries_once_and_waits_for_a_real_review(self) -> None:
+        """A failed review triggers one request and the same wait continues."""
+        clock = Clock()
+        errors = [
+            copilot(
+                7,
+                HEAD,
+                "Copilot encountered an error and was unable to review this pull request.",
+            ),
+            copilot(
+                8,
+                HEAD,
+                "### 🟢 Approval recommended\n\nThe change looks good.",
+            ),
+        ]
+        with (
+            patch.object(review, "head_review", side_effect=errors),
+            patch.object(review, "unresolved_threads", return_value=0),
+            patch.object(review, "pull_head", return_value=HEAD),
+            patch.object(
+                review.review_request,
+                "request_review",
+                return_value=review.review_request.RequestOutcome(None),
+            ) as request,
+        ):
+            verdict, review_id = review.await_review(
+                REPO, 41, HEAD, wait_minutes=20, clock=clock, sleep=clock.sleep
+            )
+        self.assertEqual(verdict.verdict, "clean")
+        self.assertEqual(review_id, 8)
+        request.assert_called_once_with(REPO, 41, HEAD)
+        self.assertEqual(clock.sleeps, [review.POLL_SECONDS])
+
+    def test_pre_request_error_review_is_ignored_until_a_new_review_arrives(
+        self,
+    ) -> None:
+        """A known pre-request error waits for a replacement without retrying again."""
+        clock = Clock()
+        errors = [
+            copilot(
+                7,
+                HEAD,
+                "Copilot encountered an error and was unable to review this pull request.",
+            ),
+            copilot(8, HEAD, "### 🟢 Approval recommended\n\nComplete."),
+        ]
+        with (
+            patch.object(review, "head_review", side_effect=errors),
+            patch.object(review, "unresolved_threads", return_value=0),
+            patch.object(review, "pull_head", return_value=HEAD),
+            patch.object(review.review_request, "request_review") as request,
+        ):
+            verdict, review_id = review.await_review(
+                REPO,
+                41,
+                HEAD,
+                wait_minutes=20,
+                clock=clock,
+                sleep=clock.sleep,
+                initial_review_id=7,
+            )
+        self.assertEqual(verdict.verdict, "clean")
+        self.assertEqual(review_id, 8)
+        request.assert_not_called()
+        self.assertEqual(clock.sleeps, [review.POLL_SECONDS])
+
+    def test_valid_pre_request_review_is_accepted_for_the_published_head(self) -> None:
+        """A valid review of the published SHA need not postdate the request."""
+        clock = Clock()
+        clean = copilot(7, HEAD, "### 🟢 Approval recommended\n\nComplete.")
+        with (
+            patch.object(review, "head_review", return_value=clean),
+            patch.object(review, "unresolved_threads", return_value=0),
+            patch.object(review, "pull_head", return_value=HEAD),
+            patch.object(review.review_request, "request_review") as request,
+        ):
+            verdict, review_id = review.await_review(
+                REPO,
+                41,
+                HEAD,
+                wait_minutes=20,
+                clock=clock,
+                sleep=clock.sleep,
+                initial_review_id=7,
+            )
+        self.assertEqual(verdict.verdict, "clean")
+        self.assertEqual(review_id, 7)
+        request.assert_not_called()
+        self.assertEqual(clock.sleeps, [])
+
+    def test_wait_read_adapter_confirms_a_pre_request_failed_review(self) -> None:
+        """A failed baseline is checked against threads and the current head."""
+        clock = Clock()
+        error = copilot(
+            7,
+            HEAD,
+            "Copilot encountered an error and was unable to review this pull request.",
+        )
+        config = review.review_wait.WaitConfig(
+            20, clock, clock.sleep, initial_review_id=7
+        )
+        with (
+            patch.object(review, "head_review", return_value=error),
+            patch.object(review, "unresolved_threads", return_value=0),
+            patch.object(review, "pull_head", return_value=HEAD),
+            patch.object(review.review_request, "request_review") as request,
+        ):
+            verdict, review_id = review.wait_reads().await_review(
+                REPO, 41, HEAD, config
+            )
+        self.assertEqual(verdict.verdict, "failed")
+        self.assertEqual(review_id, 7)
+        request.assert_not_called()
+
+    def test_unknown_baseline_uses_first_successful_listing(self) -> None:
+        """An existing error is not retried when the request baseline was unreadable."""
+        clock = Clock()
+        errors = [
+            copilot(
+                7,
+                HEAD,
+                "Copilot encountered an error and was unable to review this pull request.",
+            ),
+            copilot(8, HEAD, "### 🟢 Approval recommended\n\nComplete."),
+        ]
+        with (
+            patch.object(review, "head_review", side_effect=errors),
+            patch.object(review, "unresolved_threads", return_value=0),
+            patch.object(review, "pull_head", return_value=HEAD),
+            patch.object(review.review_request, "request_review") as request,
+        ):
+            verdict, review_id = review.await_review(
+                REPO,
+                41,
+                HEAD,
+                wait_minutes=20,
+                clock=clock,
+                sleep=clock.sleep,
+                initial_review_known=False,
+            )
+        self.assertEqual(verdict.verdict, "clean")
+        self.assertEqual(review_id, 8)
+        request.assert_not_called()
+        self.assertEqual(clock.sleeps, [review.POLL_SECONDS])
+
+    def test_empty_first_listing_establishes_a_known_empty_baseline(self) -> None:
+        """An empty initial listing makes a later error eligible for one retry."""
+        clock = Clock()
+        error = copilot(
+            7,
+            HEAD,
+            "Copilot encountered an error and was unable to review this pull request.",
+        )
+        reviews = [
+            None,
+            error,
+            copilot(8, HEAD, "### 🟢 Approval recommended\n\nDone."),
+        ]
+        with (
+            patch.object(review, "head_review", side_effect=reviews),
+            patch.object(review, "unresolved_threads", return_value=0),
+            patch.object(review, "pull_head", return_value=HEAD),
+            patch.object(
+                review.review_request,
+                "request_review",
+                return_value=review.review_request.RequestOutcome(None),
+            ) as request,
+        ):
+            verdict, review_id = review.await_review(
+                REPO,
+                41,
+                HEAD,
+                wait_minutes=20,
+                clock=clock,
+                sleep=clock.sleep,
+                initial_review_known=False,
+            )
+        self.assertEqual(verdict.verdict, "clean")
+        self.assertEqual(review_id, 8)
+        request.assert_called_once_with(REPO, 41, HEAD)
+
+    def test_second_error_review_ends_failed_after_one_retry(self) -> None:
+        """A second, newer error review cannot trigger another request."""
+        clock = Clock()
+        errors = [
+            copilot(
+                7,
+                HEAD,
+                "Copilot encountered an error and was unable to review this pull request.",
+            ),
+            copilot(
+                8,
+                HEAD,
+                "Copilot encountered an error and was unable to review this pull request.",
+            ),
+        ]
+        with (
+            patch.object(review, "head_review", side_effect=errors),
+            patch.object(review, "unresolved_threads", return_value=0),
+            patch.object(review, "pull_head", return_value=HEAD),
+            patch.object(
+                review.review_request,
+                "request_review",
+                return_value=review.review_request.RequestOutcome(None),
+            ) as request,
+        ):
+            verdict, review_id = review.await_review(
+                REPO, 41, HEAD, wait_minutes=20, clock=clock, sleep=clock.sleep
+            )
+        self.assertEqual(verdict.verdict, "failed")
+        self.assertEqual(review_id, 8)
+        request.assert_called_once_with(REPO, 41, HEAD)
+
+    def test_error_at_the_read_budget_does_not_retry(self) -> None:
+        """A retry needs time beyond both the read reserve and read budget."""
+        clock = Clock()
+        error = copilot(
+            7,
+            HEAD,
+            "Copilot encountered an error and was unable to review this pull request.",
+        )
+
+        def finish_reads(*_args: Any, **_kwargs: Any) -> str:
+            clock.now = 20 * 60 - review.RESERVE_SECONDS - review.READ_BUDGET_SECONDS
+            return HEAD
+
+        with (
+            patch.object(review, "head_review", return_value=error),
+            patch.object(review, "unresolved_threads", return_value=0),
+            patch.object(review, "pull_head", side_effect=finish_reads),
+            patch.object(review.review_request, "request_review") as request,
+        ):
+            verdict, review_id = review.await_review(
+                REPO, 41, HEAD, wait_minutes=20, clock=clock, sleep=clock.sleep
+            )
+        self.assertEqual(verdict.verdict, "failed")
+        self.assertEqual(review_id, 7)
+        request.assert_not_called()
+
+    def test_refused_retry_shortens_the_remaining_wait(self) -> None:
+        """A refused retry keeps only the short grace, never the full deadline."""
+        clock = Clock()
+        error = copilot(
+            7,
+            HEAD,
+            "Copilot encountered an error and was unable to review this pull request.",
+        )
+        warnings: list[str] = []
+        readings = iter([error])
+
+        def listing(*_args: Any) -> Any:
+            return next(readings, None)
+
+        with (
+            patch.object(review, "head_review", side_effect=listing),
+            patch.object(review, "unresolved_threads", return_value=0),
+            patch.object(review, "pull_head", return_value=HEAD),
+        ):
+            verdict, review_id = review.await_review(
+                REPO,
+                41,
+                HEAD,
+                wait_minutes=30,
+                clock=clock,
+                sleep=clock.sleep,
+                warnings=warnings,
+                retry_request=lambda: review.review_request.RequestOutcome(
+                    "request refused"
+                ),
+            )
+        self.assertEqual(verdict.verdict, "failed")
+        self.assertEqual(review_id, 7)
+        self.assertEqual(warnings, ["request refused"])
+        self.assertEqual(
+            clock.now,
+            review.UNREQUESTED_WAIT_MINUTES * 60 - review.RESERVE_SECONDS,
+        )
+
+    def test_refused_retry_shortens_the_shared_check_deadline(self) -> None:
+        """The check wait inherits the refusal's shortened review deadline."""
+        clock = Clock()
+        error = copilot(
+            7,
+            HEAD,
+            "Copilot encountered an error and was unable to review this pull request.",
+        )
+        observed: list[float] = []
+        readings = iter([error])
+
+        def capture_window(*args: Any, **_kwargs: Any) -> Any:
+            observed.append(args[3].deadline)
+            return review.head_checks.HeadChecks("none")
+
+        def listing(*_args: Any) -> Any:
+            return next(readings, None)
+
+        with (
+            patch.object(review, "head_review", side_effect=listing),
+            patch.object(review, "unresolved_threads", return_value=0),
+            patch.object(review, "pull_head", return_value=HEAD),
+            patch.object(
+                review.head_checks, "await_checks", side_effect=capture_window
+            ),
+        ):
+            review.await_head(
+                REPO,
+                41,
+                HEAD,
+                wait_minutes=30,
+                clock=clock,
+                sleep=clock.sleep,
+                retry_request=lambda: review.review_request.RequestOutcome(
+                    "request refused"
+                ),
+            )
+        self.assertEqual(observed, [review.UNREQUESTED_WAIT_MINUTES * 60])
+
+    def test_empty_first_poll_clears_the_initial_review_guard(self) -> None:
+        """An empty successful listing does not suppress later review arrivals."""
+        clock = Clock()
+        arrived = copilot(8, HEAD, BODIES["v2-green-clean"])
+        with (
+            patch.object(review, "head_review", side_effect=[None, arrived]),
+            patch.object(review, "unresolved_threads", return_value=0),
+            patch.object(review, "pull_head", return_value=HEAD),
+        ):
+            verdict, review_id = review.await_review(
+                REPO,
+                41,
+                HEAD,
+                wait_minutes=20,
+                clock=clock,
+                sleep=clock.sleep,
+            )
+        self.assertEqual(verdict.verdict, "clean")
+        self.assertEqual(review_id, 8)
         self.assertEqual(clock.sleeps, [review.POLL_SECONDS])
 
     def test_no_review_within_the_wait_is_pending(self) -> None:
@@ -1055,6 +1443,7 @@ class HandlersTest(unittest.TestCase):
             "mode": "pull-requests",
             "pull_request_url": f"https://github.com/{REPO}/pull/41",
             "commits": [HEAD],
+            "review_request_baseline": {"review_id": None, "known": True},
         }
         data.update(overrides)
         self.path.write_text(json.dumps(data), encoding="utf-8")
@@ -1062,6 +1451,252 @@ class HandlersTest(unittest.TestCase):
     def stored(self) -> dict[str, Any]:
         """The result as written back."""
         return json.loads(self.path.read_text(encoding="utf-8"))
+
+    def write_review_selection(self, path: Path) -> None:
+        """Write the trusted selection entry the review-only command consumes."""
+        path.write_text(
+            json.dumps(
+                {
+                    "only_known_authors": True,
+                    "issue_authors": ["alice"],
+                    "issues": [
+                        {
+                            "key": "repo-7",
+                            "task": "review",
+                            "repository": REPO,
+                            "number": 7,
+                            "bot_login": "code-monkey[bot]",
+                            "pull_request": {
+                                "number": 41,
+                                "head_sha": HEAD,
+                                "url": f"https://github.com/{REPO}/pull/41",
+                            },
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def test_review_only_stands_down_if_the_selected_head_moved(self) -> None:
+        """A stale selection cannot request a review of the new head."""
+        selection = self.root / "selection.json"
+        output = self.root / "review-result.json"
+        self.write_review_selection(selection)
+        with (
+            patch.object(review, "pull_head", return_value=OTHER),
+            patch.object(review.review_attempts, "begin") as begin,
+            patch.object(review.review_request, "request_review") as request_review,
+            redirect_stdout(io.StringIO()),
+        ):
+            review.run_review_only(
+                argparse.Namespace(
+                    selection=selection,
+                    key="repo-7",
+                    output=output,
+                    wait_minutes=30,
+                )
+            )
+        begin.assert_not_called()
+        request_review.assert_not_called()
+        result = json.loads(output.read_text(encoding="utf-8"))
+        self.assertFalse(result["review"]["requested"])
+        self.assertIn("head moved", result["warnings"][0])
+
+    def test_review_only_records_marker_and_wait_outcome(self) -> None:
+        """A stable head gets one review marker and its final outcome is recorded."""
+        selection = self.root / "selection.json"
+        output = self.root / "review-result.json"
+        self.write_review_selection(selection)
+        attempt = review.review_attempts.Attempt(1, HEAD, 1, "review", "pending", "")
+        with (
+            patch.object(review, "pull_head", return_value=HEAD),
+            patch.object(review, "review_only_preflight", return_value=None),
+            patch.object(
+                review.review_attempts, "begin", return_value=attempt
+            ) as begin,
+            patch.object(
+                review.review_request,
+                "request_review",
+                return_value=review.review_request.RequestOutcome(None),
+            ),
+            patch.object(
+                review.review_request, "remove_refusal_notice", return_value=None
+            ),
+            patch.object(
+                review,
+                "await_review",
+                return_value=(review.verdicts.Verdict("clean", "approval", 0, 0), 9),
+            ),
+            redirect_stdout(io.StringIO()),
+        ):
+            review.run_review_only(
+                argparse.Namespace(
+                    selection=selection,
+                    key="repo-7",
+                    output=output,
+                    wait_minutes=30,
+                )
+            )
+        begin.assert_called_once_with(
+            REPO, 41, "code-monkey[bot]", HEAD, "review", token=None
+        )
+        result = json.loads(output.read_text(encoding="utf-8"))
+        self.assertEqual(result["task"], "review")
+        self.assertEqual(result["review_only_outcome"], "clean")
+        self.assertEqual(result["review"]["commit_id"], HEAD)
+
+    def test_review_only_retries_a_failed_review(self) -> None:
+        """A failed review can request one retry and record the result."""
+        selection = self.root / "selection.json"
+        output = self.root / "review-result.json"
+        self.write_review_selection(selection)
+        attempt = review.review_attempts.Attempt(1, HEAD, 1, "review", "pending", "")
+
+        def wait_for_failed_review(*_args: Any, **kwargs: Any) -> tuple[Any, int]:
+            outcome = kwargs["retry_request"]()
+            self.assertIsNone(outcome.warning)
+            return (
+                review.verdicts.Verdict(
+                    "failed", None, 0, 0, ["Copilot's review errored"]
+                ),
+                9,
+            )
+
+        with (
+            patch.object(review, "pull_head", return_value=HEAD),
+            patch.object(review, "review_only_preflight", return_value=None),
+            patch.object(
+                review.review_attempts, "begin", return_value=attempt
+            ) as begin,
+            patch.object(
+                review.review_request,
+                "request_review",
+                return_value=review.review_request.RequestOutcome(None),
+            ) as request_review,
+            patch.object(
+                review.review_request, "remove_refusal_notice", return_value=None
+            ),
+            patch.object(review, "await_review", side_effect=wait_for_failed_review),
+            redirect_stdout(io.StringIO()),
+        ):
+            review.run_review_only(
+                argparse.Namespace(
+                    selection=selection,
+                    key="repo-7",
+                    output=output,
+                    wait_minutes=30,
+                )
+            )
+
+        self.assertEqual(begin.call_count, 2)
+        self.assertEqual(request_review.call_count, 2)
+        result = json.loads(output.read_text(encoding="utf-8"))
+        self.assertEqual(result["review_only_outcome"], "failed")
+        self.assertEqual(result["review"]["review_id"], 9)
+
+    def test_review_only_withholds_writes_after_live_author_refusal(self) -> None:
+        """A changed author policy stops marker creation and review requests."""
+        selection = self.root / "selection.json"
+        output = self.root / "review-result.json"
+        self.write_review_selection(selection)
+
+        def refuse(
+            check: dict[str, Any], result: dict[str, Any], _withheld: str
+        ) -> bool:
+            self.assertEqual(check["repository"], REPO)
+            self.assertEqual(check["issue"], 7)
+            self.assertEqual(check["only_known_authors"], True)
+            self.assertEqual(check["issue_authors"], ["alice"])
+            result["warnings"].append("issue author is no longer listed")
+            return False
+
+        with (
+            patch.object(review, "pull_head", return_value=HEAD),
+            patch.object(review, "review_only_preflight", return_value=None),
+            patch.object(review.recheck, "listed_issue", side_effect=refuse),
+            patch.object(review.review_attempts, "begin") as begin,
+            patch.object(review.review_request, "request_review") as request_review,
+            redirect_stdout(io.StringIO()),
+        ):
+            review.run_review_only(
+                argparse.Namespace(
+                    selection=selection,
+                    key="repo-7",
+                    output=output,
+                    wait_minutes=30,
+                )
+            )
+        begin.assert_not_called()
+        request_review.assert_not_called()
+        result = json.loads(output.read_text(encoding="utf-8"))
+        self.assertFalse(result["review"]["requested"])
+        self.assertIn("issue author is no longer listed", result["warnings"])
+
+    def test_review_only_skips_if_a_clean_review_arrived_after_selection(self) -> None:
+        """A serialized publisher rechecks and avoids a duplicate review request."""
+        selection = self.root / "selection.json"
+        output = self.root / "review-result.json"
+        self.write_review_selection(selection)
+        clean = copilot(9, HEAD, BODIES["v2-green-clean"])
+        with (
+            patch.object(review, "pull_head", return_value=HEAD),
+            patch.object(review, "head_review", return_value=clean),
+            patch.object(review, "unresolved_threads", return_value=0),
+            patch.object(review.review_attempts, "history") as history,
+            patch.object(review.review_attempts, "begin") as begin,
+            patch.object(review.review_request, "request_review") as request_review,
+            redirect_stdout(io.StringIO()),
+        ):
+            review.run_review_only(
+                argparse.Namespace(
+                    selection=selection,
+                    key="repo-7",
+                    output=output,
+                    wait_minutes=30,
+                )
+            )
+        history.assert_not_called()
+        begin.assert_not_called()
+        request_review.assert_not_called()
+        result = json.loads(output.read_text(encoding="utf-8"))
+        self.assertEqual(result["review_only_outcome"], "clean")
+        self.assertEqual(result["review"]["review_id"], 9)
+        self.assertFalse(result["review"]["requested"])
+
+    def test_review_only_skips_a_refused_or_recent_request(self) -> None:
+        """Refused and still-pending markers are rechecked before a new attempt."""
+        now = datetime.now(UTC).isoformat()
+        for status, expected in (
+            ("refused", "prior review request was refused"),
+            ("pending", "recent review request is still pending"),
+        ):
+            with self.subTest(status=status):
+                attempts = review.review_attempts.History(
+                    (review.review_attempts.Attempt(1, HEAD, 1, "review", status, now),)
+                )
+                with (
+                    patch.object(review, "head_review", return_value=None),
+                    patch.object(
+                        review.review_attempts, "history", return_value=attempts
+                    ),
+                    patch.object(review, "pull_head", return_value=HEAD),
+                ):
+                    prior = review.review_only_preflight(
+                        REPO,
+                        41,
+                        "code-monkey[bot]",
+                        HEAD,
+                        review.helpers.PreflightServices(
+                            review.head_review,
+                            review.unresolved_threads,
+                            review.pull_head,
+                            review.DEFAULT_WAIT_MINUTES,
+                        ),
+                    )
+                self.assertIsNotNone(prior)
+                assert prior is not None
+                self.assertIn(expected, prior[0].reasons[0])
 
     def test_request_records_success_and_refusal(self) -> None:
         """The request is recorded; a refusal is a warning, never a failure."""
@@ -1516,6 +2151,52 @@ class HandlersTest(unittest.TestCase):
         # failed was the confirmation.
         self.assertEqual(record["commit_id"], HEAD)
         self.assertIs(record["requested"], True)
+
+    def test_delayed_retry_rechecks_live_issue_authorization(self) -> None:
+        """A later author-policy refusal prevents the retry marker and request."""
+        self.write(bot_login="code-monkey[bot]", review={"requested": True})
+        clock = Clock()
+        error = copilot(
+            7,
+            HEAD,
+            "Copilot encountered an error and was unable to review this pull request.",
+        )
+        real = review.await_head
+
+        def timed(*args: Any, **kwargs: Any) -> Any:
+            return real(*args, clock=clock, sleep=clock.sleep, **kwargs)
+
+        def refuse(
+            _check: dict[str, Any], result: dict[str, Any], _withheld: str
+        ) -> bool:
+            result["warnings"].append("issue author or editor is no longer listed")
+            return False
+
+        with (
+            patch.object(review, "await_head", side_effect=timed),
+            patch.object(review, "pull_head", return_value=HEAD),
+            patch.object(review, "head_review", return_value=error),
+            patch.object(review, "unresolved_threads", return_value=0),
+            patch.object(review.recheck, "listed_issue", side_effect=refuse),
+            patch.object(review.review_attempts, "begin") as begin,
+            patch.object(review.review_request, "request_review") as request_review,
+            patch.object(
+                review.head_checks,
+                "await_checks",
+                return_value=review.head_checks.HeadChecks("none"),
+            ),
+        ):
+            review.run_await(
+                argparse.Namespace(result=self.path, output=self.path, wait_minutes=30)
+            )
+        begin.assert_not_called()
+        request_review.assert_not_called()
+        record = self.stored()["review"]
+        self.assertEqual(record["verdict"], "failed")
+        self.assertIn(
+            "issue author or editor is no longer listed",
+            self.stored()["warnings"],
+        )
 
     def test_wait_is_bound_to_the_published_head(self) -> None:
         """The head the publisher pushed is the one judged; a moved one is pending."""

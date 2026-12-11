@@ -38,6 +38,13 @@ FOOTER = re.compile(
     # a hand-back inherits it.
     r"(?: params=(?P<params>[^\n]*?))? -->\s*\Z"
 )
+ABSTAIN_PREFIX = "🐒 An AI agent looked at this issue and did not attempt it: "
+REVIEW_ABSTENTION = re.compile(
+    r"\b(?:Copilot(?:'s)? review|review)\s+"
+    r"(?:(?:is|was)\s+)?(?:missing|pending|failed|an error|errored)\b"
+    r"|\b(?:no|missing)\s+(?:Copilot\s+)?review\b",
+    re.IGNORECASE,
+)
 # Pages of issue comments the round history may span before the
 # read fails closed rather than trust a partial count.
 MAX_HISTORY_PAGES = 30
@@ -87,6 +94,134 @@ class RoundHistory:
     # the oldest maintainer word on a resolved thread that round
     # carried and did not answer, heard again whatever ``since`` says.
     pending: str | None = None
+    # The latest footer, including an abstention that did not handle a
+    # round; its review token can hand an unreviewed head to selection.
+    last_attempt_verdict: str | None = None
+    last_attempt_review: str | None = None
+    last_attempt_created_at: str | None = None
+    last_attempt_review_abstention: bool = False
+    last_attempt_since: str | None = None
+
+
+class _HistoryBuilder:
+    """Accumulate and summarize one pull request's bot-authored footers."""
+
+    def __init__(
+        self,
+        bot_login: str,
+        opened_at: str | None,
+        pull_number: int | None,
+        exclude: tuple[str, str | None] | None,
+    ) -> None:
+        self.bot_login = bot_login
+        self.opened_at = opened_at
+        self.pull_number = pull_number
+        self.exclude = exclude
+        self.highest = 0
+        self.answered: dict[int, int] = {}
+        self.summaries: list[dict[str, Any]] = []
+        self.stale = 0
+        self.published: set[str] = set()
+        self.latest: tuple[str, str, re.Match[str]] | None = None
+        self.latest_attempt: tuple[str, str, re.Match[str]] | None = None
+        self.latest_attempt_review_abstention = False
+        self.carried: tuple[str, str, str | None, str] | None = None
+
+    def add(self, entries: list[dict[str, Any]]) -> None:
+        """Accumulate the useful footers from one comment page."""
+        for entry in entries:
+            user = entry.get("user")
+            login = (
+                cast("dict[str, Any]", user).get("login")
+                if isinstance(user, dict)
+                else None
+            )
+            body = entry.get("body")
+            if login != self.bot_login or not isinstance(body, str):
+                continue
+            found = FOOTER.search(body)
+            if found is None:
+                continue
+            created = entry.get("created_at")
+            if not in_scope(found, created, self.opened_at, self.pull_number):
+                continue
+            if self.exclude == (found.group("run"), found.group("since")):
+                continue
+            self._track_attempt(found, created, body)
+            self._track_round(found, created, body)
+
+    def _track_attempt(self, found: re.Match[str], created: Any, body: str) -> None:
+        if found.group("stale") is None and isinstance(created, str):
+            key = (found.group("since") or created, created)
+            if self.carried is None or key > (self.carried[0], self.carried[1]):
+                self.carried = (*key, found.group("params"), found.group("run"))
+            if self.latest_attempt is None or key > (
+                self.latest_attempt[0],
+                self.latest_attempt[1],
+            ):
+                self.latest_attempt = (key[0], created, found)
+                reason = body[len(ABSTAIN_PREFIX) :]
+                reason = reason.partition(" A maintainer commented on the ")[0]
+                self.latest_attempt_review_abstention = (
+                    found.group("verdict") == "abstain"
+                    and body.startswith(ABSTAIN_PREFIX)
+                    and REVIEW_ABSTENTION.search(reason) is not None
+                )
+        verdict = found.group("verdict")
+        if verdict in HANDLED_VERDICTS and isinstance(created, str):
+            key = (found.group("since") or created, created)
+            if self.latest is None or key > (self.latest[0], self.latest[1]):
+                self.latest = (key[0], created, found)
+
+    def _track_round(self, found: re.Match[str], created: Any, body: str) -> None:
+        verdict = found.group("verdict")
+        if found.group("stale") is not None:
+            self.stale += 1
+            return
+        if verdict == "proposed":
+            self.published.add(found.group("run"))
+        if found.group("round") is None:
+            return
+        number = int(found.group("round"))
+        self.highest = max(self.highest, number)
+        for field in ("handback", "antagonistic"):
+            review = found.group(field)
+            if review is not None:
+                first = self.answered.get(int(review), number)
+                self.answered[int(review)] = min(first, number)
+        self.summaries.append(
+            {
+                "round": number,
+                "created_at": created if isinstance(created, str) else None,
+                "body": reads.truncate_utf8(body, MAX_THREAD_BODY),
+            }
+        )
+
+    def result(self) -> RoundHistory:
+        """Return the accumulated footer state."""
+        segment_start = max(self.answered.values(), default=0)
+        params = self.carried[2] if self.carried else None
+        last = self.latest[2] if self.latest else None
+        attempt = self.latest_attempt[2] if self.latest_attempt else None
+        return RoundHistory(
+            self.highest,
+            self.summaries[-MAX_ROUNDS:],
+            self.latest[0] if self.latest else None,
+            group_of(last, "verdict"),
+            self.highest - segment_start + 1 if segment_start else self.highest,
+            frozenset(self.answered),
+            self.stale,
+            frozenset(self.published),
+            group_of(last, "review"),
+            params,
+            self.carried[3] if params is not None and self.carried else None,
+            group_of(last, "pending"),
+            group_of(attempt, "verdict"),
+            group_of(attempt, "review"),
+            self.latest_attempt[1] if self.latest_attempt else None,
+            self.latest_attempt_review_abstention,
+            self.latest_attempt[0] if self.latest_attempt else None,
+        )
 
 
 def round_history(
@@ -97,143 +232,21 @@ def round_history(
     pull_number: int | None = None,
     exclude: tuple[str, str | None] | None = None,
 ) -> RoundHistory:
-    """Read the bot's footers on the issue: rounds, summaries, watermark, last verdict.
+    """Read the full scoped footer history, failing closed on overflow.
 
-    The bot's own comments carry the footer; anyone else's do not
-    count, and a marker in the body text is text. ``pull_number`` and
-    ``opened_at``, the pull request's number and creation time, scope
-    the history to that pull request, so a named retry's new pull
-    request starts its own round count, cap and watermark afresh: a
-    footer naming another pull request (``pr=``) belongs to an earlier
-    attempt a human closed, however late it was posted, and a footer
-    naming none, a first publication's or one written before footers
-    named their pull request, counts only from the opening on. The first
-    publication's footer carries no round: it sets the watermark and
-    counts as round zero. A footer naming when its packet was read
-    sets the watermark there, since the comment itself comes later
-    than the input the agent saw. The whole history is read; one too
-    long to read fails closed rather than yield a partial count.
-
-    The segment counts round numbers, not footers, so a round posted
-    twice counts once: from the round that first carried the latest
-    antagonistic review to the highest round of all. A round carries
-    a review when its footer names it as answered (``antagonistic=``)
-    or as the hand-back it was sent for (``handback=``), which a round
-    that failed records too. A later round naming a review already
-    carried, as a resumed handoff or a retried failure on the same
-    head does, opens no segment.
-
-    A footer marked ``stale=1`` belongs to a round another run's push
-    superseded before it could publish: it is counted in ``stale``
-    alone. It raises no round number, opens and lengthens no segment,
-    anchors no review and adds no summary, so the race costs the pull
-    request none of its segment's cap. The selector still adds
-    ``stale`` to ``highest`` against the sixty-round ceiling.
-
-    ``published`` holds the run of every ``proposed`` footer that is
-    not stale: the runs whose round the publisher counted.
-    ``last_review`` is the review token of the latest footer, the one
-    ``last_verdict`` names.
-
-    ``last_params`` and ``last_run`` come from the latest footer not
-    marked stale, whatever its verdict, ordered as the watermark is:
-    the parameters the pull request's last counted round ran with. A
-    superseded run may have used others, and a late retry of an older
-    round rewinds nothing. When that footer carries no token, both are
-    None: an older round's token never stands in for it.
-
-    ``exclude``, a run URL and the ``since`` its footer records, leaves
-    out that one attempt's footers, so the publisher can count the
-    other rounds and add its own exactly once, posted yet or not.
+    Counts, watermarks and hand-back segments come from bot-authored
+    footers. Stale attempts do not count as rounds; an abstention can
+    update the latest attempt without handling a round.
     """
-    highest = 0
-    # Each antagonistic review's first round, by review id.
-    answered: dict[int, int] = {}
-    summaries: list[dict[str, Any]] = []
-    stale = 0
-    published: set[str] = set()
-    # since, created, footer: handled rounds order by the read time they
-    # record, so a retry of an older round posted after a newer handoff
-    # rewinds nothing; creation orders two posts of one read.
-    latest: tuple[str, str, re.Match[str]] | None = None
-    # since, created, params, run: the latest footer not stale.
-    carried: tuple[str, str, str | None, str] | None = None
+    history = _HistoryBuilder(bot_login, opened_at, pull_number, exclude)
     for page in range(1, MAX_HISTORY_PAGES + 1):
         entries = reads.api_page(
             f"repos/{repository}/issues/{issue}/comments"
             f"?per_page={reads.COMMENTS_PER_PAGE}&page={page}"
         )
-        for entry in entries:
-            user = entry.get("user")
-            login = (
-                cast("dict[str, Any]", user).get("login")
-                if isinstance(user, dict)
-                else None
-            )
-            body = entry.get("body")
-            if login != bot_login or not isinstance(body, str):
-                continue
-            found = FOOTER.search(body)
-            if found is None:
-                continue
-            created = entry.get("created_at")
-            if not in_scope(found, created, opened_at, pull_number):
-                continue
-            if exclude is not None and exclude == (
-                found.group("run"),
-                found.group("since"),
-            ):
-                continue
-            if found.group("stale") is None and isinstance(created, str):
-                key = (found.group("since") or created, created)
-                if carried is None or key > (carried[0], carried[1]):
-                    carried = (*key, found.group("params"), found.group("run"))
-            verdict = found.group("verdict")
-            # An attempt that published nothing handled no request: it
-            # counts toward the cap below, but moves no watermark.
-            if verdict in HANDLED_VERDICTS and isinstance(created, str):
-                key = (found.group("since") or created, created)
-                if latest is None or key > (latest[0], latest[1]):
-                    latest = (key[0], created, found)
-            if found.group("stale") is not None:
-                stale += 1
-                continue
-            if verdict == "proposed":
-                published.add(found.group("run"))
-            if found.group("round") is None:
-                continue
-            number = int(found.group("round"))
-            highest = max(highest, number)
-            for field in ("handback", "antagonistic"):
-                review = found.group(field)
-                if review is not None:
-                    first = answered.get(int(review), number)
-                    answered[int(review)] = min(first, number)
-            summaries.append(
-                {
-                    "round": number,
-                    "created_at": created if isinstance(created, str) else None,
-                    "body": reads.truncate_utf8(body, MAX_THREAD_BODY),
-                }
-            )
+        history.add(entries)
         if len(entries) < reads.COMMENTS_PER_PAGE:
-            segment_start = max(answered.values(), default=0)
-            params = carried[2] if carried else None
-            last = latest[2] if latest else None
-            return RoundHistory(
-                highest,
-                summaries[-MAX_ROUNDS:],
-                latest[0] if latest else None,
-                group_of(last, "verdict"),
-                highest - segment_start + 1 if segment_start else highest,
-                frozenset(answered),
-                stale,
-                frozenset(published),
-                group_of(last, "review"),
-                params,
-                carried[3] if params is not None and carried else None,
-                group_of(last, "pending"),
-            )
+            return history.result()
     raise reads.SelectionError(
         f"{repository}#{issue} holds more comments than the round history reads"
     )

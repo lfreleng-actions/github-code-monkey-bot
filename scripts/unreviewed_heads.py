@@ -1,16 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 The Linux Foundation
 
-"""Bot pull request heads Copilot never reviewed (DESIGN.md section 20.1).
+"""Bot pull request heads still without a Copilot review (DESIGN.md section 20.1).
 
-A head with no Copilot review and nothing else outstanding skips by
-its own reason, not as nothing outstanding, so the selection records
-it. The selection summary lists those heads under their own heading,
-and the select job hands them to the report as a file in its
-evidence artifact, which the report validates before printing: a run
-of them, or of refused requests, is how a human notices a lapsed
-review token. The same file carries the named targets another run
-held (``named_holds``), so the report lists those as not worked too.
+After review-only attempts reach their bound, or GitHub refuses a
+request, selection records the head's skip rather than silently
+leaving it. The summary and report list those heads for a human. The
+same file carries named targets another run held (``named_holds``), so
+the report lists those as not worked too.
 """
 
 from __future__ import annotations
@@ -61,9 +58,8 @@ def section(found: list[dict[str, str]]) -> list[str]:
         f"### Heads with no Copilot review: {len(found)}"
         f" ({refused} with the request refused)",
         "",
-        "Nothing outstanding but the review: the scan leaves these for"
-        " Copilot or a human. Many refused requests mean the review token"
-        " lapsed.",
+        "No review-only request was selected. Per-head attempts reached"
+        " their bound or GitHub refused the request, so a human must look.",
         "",
         "| Pull request | State |",
         "| --- | --- |",
