@@ -527,6 +527,97 @@ class AwaitReviewTest(unittest.TestCase):
         self.assertEqual(review_id, 7)
         self.assertEqual(clock.sleeps, [review.POLL_SECONDS])
 
+    def test_error_review_retries_once_and_waits_for_a_real_review(self) -> None:
+        """A failed review triggers one request and the same wait continues."""
+        clock = Clock()
+        errors = [
+            copilot(
+                7,
+                HEAD,
+                "Copilot encountered an error and was unable to review this pull request.",
+            ),
+            copilot(
+                8,
+                HEAD,
+                "### 🟢 Approval recommended\n\nThe change looks good.",
+            ),
+        ]
+        with (
+            patch.object(review, "head_review", side_effect=errors),
+            patch.object(review, "unresolved_threads", return_value=0),
+            patch.object(review, "pull_head", return_value=HEAD),
+            patch.object(
+                review.review_request,
+                "request_review",
+                return_value=review.review_request.RequestOutcome(None),
+            ) as request,
+        ):
+            verdict, review_id = review.await_review(
+                REPO, 41, HEAD, wait_minutes=20, clock=clock, sleep=clock.sleep
+            )
+        self.assertEqual(verdict.verdict, "clean")
+        self.assertEqual(review_id, 8)
+        request.assert_called_once_with(REPO, 41, HEAD)
+        self.assertEqual(clock.sleeps, [review.POLL_SECONDS])
+
+    def test_second_error_review_ends_failed_after_one_retry(self) -> None:
+        """A second, newer error review cannot trigger another request."""
+        clock = Clock()
+        errors = [
+            copilot(
+                7,
+                HEAD,
+                "Copilot encountered an error and was unable to review this pull request.",
+            ),
+            copilot(
+                8,
+                HEAD,
+                "Copilot encountered an error and was unable to review this pull request.",
+            ),
+        ]
+        with (
+            patch.object(review, "head_review", side_effect=errors),
+            patch.object(review, "unresolved_threads", return_value=0),
+            patch.object(review, "pull_head", return_value=HEAD),
+            patch.object(
+                review.review_request,
+                "request_review",
+                return_value=review.review_request.RequestOutcome(None),
+            ) as request,
+        ):
+            verdict, review_id = review.await_review(
+                REPO, 41, HEAD, wait_minutes=20, clock=clock, sleep=clock.sleep
+            )
+        self.assertEqual(verdict.verdict, "failed")
+        self.assertEqual(review_id, 8)
+        request.assert_called_once_with(REPO, 41, HEAD)
+
+    def test_error_at_the_reserve_does_not_retry(self) -> None:
+        """A failed review found with only the read reserve left stays failed."""
+        clock = Clock()
+        error = copilot(
+            7,
+            HEAD,
+            "Copilot encountered an error and was unable to review this pull request.",
+        )
+
+        def finish_reads(*_args: Any, **_kwargs: Any) -> str:
+            clock.now = 20 * 60 - review.RESERVE_SECONDS
+            return HEAD
+
+        with (
+            patch.object(review, "head_review", return_value=error),
+            patch.object(review, "unresolved_threads", return_value=0),
+            patch.object(review, "pull_head", side_effect=finish_reads),
+            patch.object(review.review_request, "request_review") as request,
+        ):
+            verdict, review_id = review.await_review(
+                REPO, 41, HEAD, wait_minutes=20, clock=clock, sleep=clock.sleep
+            )
+        self.assertEqual(verdict.verdict, "failed")
+        self.assertEqual(review_id, 7)
+        request.assert_not_called()
+
     def test_no_review_within_the_wait_is_pending(self) -> None:
         """Polling stops while a hit's reads still fit; the wait never overruns."""
         clock = Clock()
