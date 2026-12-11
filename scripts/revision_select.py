@@ -376,7 +376,10 @@ def scan_reasons(
             raise Skip(inherited_checks.skip_reason(default_branch))
         if findings.checks.infrastructure:
             raise Skip(INFRASTRUCTURE_ONLY)
-        if findings.verdict is None:
+        if findings.verdict is None or findings.verdict.get("verdict") in (
+            "pending",
+            "failed",
+        ):
             raise Skip(unreviewed_heads.reason(history.last_review))
         raise Skip("nothing outstanding")
     # After a handoff the threads the agent disputed stay open on

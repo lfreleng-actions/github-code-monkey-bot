@@ -60,6 +60,10 @@ ASSESSMENTS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("changes", re.compile(r"^ {0,3}###[ \t]+🟡[ \t]+Changes recommended\b", re.M)),
 )
 CLEAN_ASSESSMENTS = frozenset({"approval", "closer-look"})
+ERROR_REVIEW = re.compile(
+    r"^\s*Copilot encountered an error and was unable to review this pull request\."
+    r"(?:\s+You can try again by re-requesting a review\.)?\s*$"
+)
 
 # A fenced code block opens with an unindented (up to three spaces)
 # run of three or more backticks or tildes; a backtick opener's info
@@ -257,12 +261,13 @@ def classify(body: str | None, unresolved_threads: int) -> Verdict:
     assessment = assessment_of(text)
     suppressed, unreadable = suppressed_count(text)
     missed, missed_unreadable = previously_missed_count(text)
+    unknown = unknown_sections(text)
     reasons: list[str] = list(problems)
     if unreadable:
         reasons.append("suppressed count unreadable")
     if missed_unreadable:
         reasons.append("previously missed count unreadable")
-    if unknown_sections(text):
+    if unknown:
         reasons.append(UNREADABLE_SECTION)
     if oversized:
         # The part past the cap may hold suppressed findings; a body
@@ -277,6 +282,19 @@ def classify(body: str | None, unresolved_threads: int) -> Verdict:
     if missed:
         plural = "s" if missed != 1 else ""
         reasons.append(f"{missed} previously missed finding{plural}")
+    if (
+        not oversized
+        and not problems
+        and unresolved_threads == 0
+        and assessment is None
+        and not unreadable
+        and not missed_unreadable
+        and not unknown
+        and suppressed == 0
+        and missed == 0
+        and ERROR_REVIEW.fullmatch(text) is not None
+    ):
+        return Verdict("failed", None, 0, 0, ["Copilot's review errored"])
     if assessment is None:
         reasons.append("no assessment")
     elif assessment not in CLEAN_ASSESSMENTS:

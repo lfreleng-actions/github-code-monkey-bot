@@ -116,6 +116,41 @@ class RealBodiesTest(unittest.TestCase):
         self.assertEqual(verdict.verdict, "findings")
         self.assertIn("previously missed count unreadable", verdict.reasons)
 
+    def test_copilot_error_review_is_failed_only_when_it_is_the_whole_body(
+        self,
+    ) -> None:
+        """Only Copilot's bounded, fence-stripped error notice is a failed review."""
+        body = (
+            "Copilot encountered an error and was unable to review this pull request."
+        )
+        complete = (
+            f"{body} You can try again by re-requesting a review."
+        )
+        failed = verdicts.classify(body, 0)
+        self.assertEqual(failed.verdict, "failed")
+        self.assertEqual(
+            failed,
+            verdicts.Verdict("failed", None, 0, 0, ["Copilot's review errored"]),
+        )
+        self.assertEqual(
+            verdicts.classify(body.replace(".", ".\r\n"), 0).verdict, "failed"
+        )
+        self.assertEqual(verdicts.classify(complete, 0).verdict, "failed")
+        self.assertEqual(verdicts.classify(f"```\n{body}\n```", 0).verdict, "findings")
+        quoted = (
+            f"> {body}\n\n### 🟢 Approval recommended\n\n"
+            "The review is complete and clean."
+        )
+        self.assertNotEqual(verdicts.classify(quoted, 0).verdict, "failed")
+        self.assertNotEqual(
+            verdicts.classify(
+                f"> {complete}\n\n### 🟢 Approval recommended\n\nComplete.", 0
+            ).verdict,
+            "failed",
+        )
+        self.assertEqual(verdicts.classify(body, 1).verdict, "findings")
+        self.assertEqual(verdicts.classify(complete, 1).verdict, "findings")
+
     def test_listed_missed_findings_count_past_a_stated_zero(self) -> None:
         """The stated count is a floor; the badged titles under it count too."""
         body = BODIES["v2-blue-previously-missed-current"].replace(

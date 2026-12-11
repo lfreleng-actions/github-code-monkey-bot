@@ -908,6 +908,12 @@ class NoReviewTest(RevisionCase):
         ):
             self.build(explicit=False)
 
+    def test_a_failed_review_skips_as_unreviewed_without_spending_a_round(self) -> None:
+        """A Copilot error is not findings and waits for a new review."""
+        self.review = {"verdict": "failed"}
+        with self.assertRaisesRegex(select.Skip, "^no Copilot review of the head$"):
+            self.build(explicit=False)
+
     def test_a_thread_still_brings_a_round(self) -> None:
         """Other work outstanding goes ahead as before."""
         self.threads = [thread()]
