@@ -1186,6 +1186,57 @@ class RevisionIntegrationTest(NoSubprocessCase):
         self.assertEqual(selection["issues"], [])
         self.assertEqual(selection["skipped"]["attempted"], 1)
 
+    def test_issue_overflow_skip_keeps_its_reason_and_counter(self) -> None:
+        """An unreadable check skip survives issue-to-revision selection."""
+        patch.object(
+            repository_reads, "repository_meta", return_value=repo_meta("alpha")
+        ).start()
+        patch.object(
+            reads,
+            "issue_details",
+            return_value={
+                "state": "open",
+                "title": "T",
+                "body": "",
+                "labels": [],
+                "type": "Bug",
+                "assignees": [],
+                "priority": None,
+                "url": "u",
+                "created_at": "t",
+                "author_association": "MEMBER",
+                "author": "alice",
+                "edited": False,
+            },
+        ).start()
+        patch.object(
+            reads,
+            "prior_attempt",
+            return_value=reads.PriorAttempt("pull_request", "open", 41),
+        ).start()
+        patch.object(
+            revision_rounds, "pull_request_for_branch", return_value=41
+        ).start()
+        reason = (
+            f"checks unreadable: org/alpha@{SHA_A[:12]} carries more check runs "
+            "than the packet reads"
+        )
+        patch.object(
+            revision_rounds,
+            "build_entry",
+            side_effect=revision_rounds.Skip(reason, "checks_unreadable"),
+        ).start()
+
+        selection, _ = select.build_selection(self.args("--issues", "org/alpha#7"))
+
+        self.assertEqual(selection["issues"], [])
+        self.assertEqual(selection["skipped"]["checks_unreadable"], 1)
+        self.assertEqual(selection["skipped"]["attempted"], 0)
+        self.assertEqual(
+            selection["skipped_issues"],
+            [{"issue": "org/alpha#7", "reason": reason}],
+        )
+
     def test_named_issue_edited_before_its_round_counts_the_list(self) -> None:
         """An unlisted edit between the issue read and the round read is a list skip."""
         patch.object(

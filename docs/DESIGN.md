@@ -3715,7 +3715,12 @@ that name still runs there; the selection reads annotations for the
 default branch's failing runs whose name the head fails and no others,
 so one that failed there at the egress agent alone leaves the head's
 failure its own, as does one whose annotations ran past the read's
-bound, since an unread annotation may be the egress agent's.
+bound, since an unread annotation may be the egress agent's. An
+over-bound read might hide a check needed to decide whether the default
+branch fails it too, so selection stays fail-closed for that pull
+request: it records a `checks_unreadable` skip naming the overflowing
+commit and continues with other targets rather than failing the whole
+selection.
 Everything else that fails is the pull request's own: a check absent
 from the default branch's head, passing there, or still running there,
 the last listed in `checks_default_running` as the note that the

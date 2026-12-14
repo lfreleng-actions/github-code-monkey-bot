@@ -75,6 +75,10 @@ class OutOfTime(Exception):
     """The next read would not fit the caller's wait."""
 
 
+class TooManyChecks(reads.SelectionError):
+    """A check-run or status read exceeded its bound."""
+
+
 @dataclass(frozen=True)
 class CheckPacket:
     """The failing runs the packet carries, and what the whole set said."""
@@ -233,7 +237,7 @@ def check_runs(
         count = data.get("total_count")
         if len(batch) < RUNS_PER_PAGE or (type(count) is int and len(runs) >= count):
             return runs
-    raise reads.SelectionError(
+    raise TooManyChecks(
         f"{repository}@{head_sha[:12]} carries more check runs than the packet reads"
     )
 
@@ -262,7 +266,7 @@ def commit_statuses(
     count = data.get("total_count")
     whole = type(count) is int and count <= len(batch)
     if len(batch) >= STATUSES_PER_PAGE and not whole:
-        raise reads.SelectionError(
+        raise TooManyChecks(
             f"{repository}@{head_sha[:12]} carries more statuses than one page"
         )
     sha = data.get("sha")

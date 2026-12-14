@@ -182,7 +182,6 @@ class SelectionTest(ChecksCase):
         with self.assertRaises(reads.SelectionError):
             self.read()
 
-    @unittest.expectedFailure
     def test_over_bound_check_runs_have_a_dedicated_error(self) -> None:
         """A check-run overflow is distinguishable from other read failures."""
         self.runs = [
@@ -193,7 +192,6 @@ class SelectionTest(ChecksCase):
             self.read()
         self.assertEqual(type(raised.exception).__name__, "TooManyChecks")
 
-    @unittest.expectedFailure
     def test_over_bound_statuses_have_a_dedicated_error(self) -> None:
         """A status overflow is distinguishable from other read failures."""
         statuses: list[dict[str, Any]] = [{} for _ in range(checks.STATUSES_PER_PAGE)]

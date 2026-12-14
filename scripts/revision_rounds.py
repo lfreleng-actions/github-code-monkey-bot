@@ -144,4 +144,6 @@ class Rounds:
         except Skip as exc:
             if exc.counter in authors.LIST_COUNTERS:
                 raise authors.Refused(authors.Unlisted(exc.counter, str(exc))) from exc
+            if exc.counter == "checks_unreadable":
+                raise
             return None
