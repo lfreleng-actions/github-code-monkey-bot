@@ -182,6 +182,34 @@ class SelectionTest(ChecksCase):
         with self.assertRaises(reads.SelectionError):
             self.read()
 
+    def test_over_bound_check_runs_have_a_dedicated_error(self) -> None:
+        """A check-run overflow is distinguishable from other read failures."""
+        self.runs = [
+            run(i, f"r{i}")
+            for i in range(checks.RUNS_PER_PAGE * checks.MAX_RUN_PAGES + 1)
+        ]
+        with self.assertRaises(reads.SelectionError) as raised:
+            self.read()
+        self.assertEqual(type(raised.exception).__name__, "TooManyChecks")
+
+    def test_over_bound_statuses_have_a_dedicated_error(self) -> None:
+        """A status overflow is distinguishable from other read failures."""
+        statuses: list[dict[str, Any]] = [{} for _ in range(checks.STATUSES_PER_PAGE)]
+        with patch.object(
+            github,
+            "api_object",
+            side_effect=[
+                {"total_count": 0, "check_runs": []},
+                {
+                    "total_count": checks.STATUSES_PER_PAGE + 1,
+                    "statuses": statuses,
+                },
+            ],
+        ):
+            with self.assertRaises(reads.SelectionError) as raised:
+                self.read()
+        self.assertEqual(type(raised.exception).__name__, "TooManyChecks")
+
     def test_malformed_reply_is_an_error(self) -> None:
         """A reply without the runs array is not read as no runs."""
         with patch.object(github, "api_object", return_value={"total_count": 0}):

@@ -248,6 +248,90 @@ class BuildEntryTest(RevisionCase):
         self.assertNotIn("state", entry)
         self.assertNotIn("assignees", entry)
 
+    def test_overflow_on_pull_request_head_skips_with_its_reason(self) -> None:
+        """A PR-head overflow is a counted skip, not a selection error."""
+        error_type = getattr(check_reads, "TooManyChecks", reads.SelectionError)
+        error = error_type(
+            f"org/alpha@{HEAD[:12]} carries more check runs than the packet reads"
+        )
+        with (
+            patch.object(inherited_checks, "failing_checks", side_effect=error),
+            self.assertRaises(select.Skip) as raised,
+        ):
+            self.build(explicit=True)
+        self.assertEqual(
+            str(raised.exception),
+            f"checks unreadable: {error}",
+        )
+        self.assertEqual(raised.exception.counter, "checks_unreadable")
+
+    def test_overflow_on_default_branch_head_skips_with_its_reason(self) -> None:
+        """A baseline overflow names the default-branch commit in its skip."""
+        error_type = getattr(check_reads, "TooManyChecks", reads.SelectionError)
+        error = error_type(
+            f"org/alpha@{TIP[:12]} carries more check runs than the packet reads"
+        )
+        with (
+            patch.object(inherited_checks, "failing_checks", side_effect=error),
+            self.assertRaises(select.Skip) as raised,
+        ):
+            self.build(explicit=True)
+        self.assertEqual(
+            str(raised.exception),
+            f"checks unreadable: {error}",
+        )
+        self.assertEqual(raised.exception.counter, "checks_unreadable")
+
+    def test_named_overflow_skips_one_pull_and_selects_the_other(self) -> None:
+        """A named overflow is recorded while another named pull proceeds."""
+        error_type = getattr(check_reads, "TooManyChecks", reads.SelectionError)
+        error = error_type(
+            f"org/alpha@{HEAD[:12]} carries more check runs than the packet reads"
+        )
+        skipped = {"checks_unreadable": 0, "revision": 0}
+        skipped_issues: list[dict[str, str]] = []
+        rounds = rounding.Rounds(
+            "org",
+            bot=BOT,
+            fork_orgs=FORK_ORGS,
+            enabled=True,
+            explicit=True,
+            skips=(skipped, skipped_issues),
+            listed=LISTED,
+        )
+
+        def find_pull(_repository: str, number: int, *_args: Any) -> dict[str, Any]:
+            return pull(number=number, issue=number - 34)
+
+        with (
+            patch.object(
+                revisions,
+                "bot_pull_request",
+                side_effect=find_pull,
+            ),
+            patch.object(
+                inherited_checks,
+                "failing_checks",
+                side_effect=[error, self.checks],
+            ),
+        ):
+            entries = [
+                build() for _, build in rounds.named([("alpha", 41), ("alpha", 42)])
+            ]
+
+        self.assertIsNone(entries[0])
+        self.assertEqual(entries[1]["pull_request"]["number"], 42)
+        self.assertEqual(skipped["checks_unreadable"], 1)
+        self.assertEqual(
+            skipped_issues,
+            [
+                {
+                    "issue": "org/alpha#41",
+                    "reason": f"checks unreadable: {error}",
+                }
+            ],
+        )
+
     def test_failing_check_alone_brings_a_round(self) -> None:
         """A clean head with a failing check is work outstanding for a scan."""
         named = self.build(explicit=True)

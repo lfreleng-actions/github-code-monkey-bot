@@ -237,7 +237,10 @@ def build_entry(
     next_segment_round(repository, pull, history, inputs, None, granted)
     branch = str(meta["default_branch"])
     rebase_sha = reads.branch_head(repository, branch)
-    findings = read_findings(repository, pull, history, inputs, rebase_sha)
+    try:
+        findings = read_findings(repository, pull, history, inputs, rebase_sha)
+    except check_reads.TooManyChecks as exc:
+        raise Skip(f"checks unreadable: {exc}", "checks_unreadable") from exc
     # The hand-back may have changed since the cap read it; decide on
     # the one the packet carries.
     segment_round = next_segment_round(

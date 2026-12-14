@@ -22,6 +22,7 @@ import issue_authors as authors
 import issue_reads as reads
 from fork_orgs import ForkOrgError
 from issue_reads import SelectionError
+from selection_skip import Skip
 
 BRANCH_PREFIX = "code-monkey/issue-"
 # GitHub expands at most 256 jobs from one matrix; a larger selection
@@ -172,6 +173,9 @@ def choose(
                     revision = reviser(candidate, fork_org, branch) if reviser else None
                 except authors.Refused as exc:
                     skip(candidate, exc.unlisted.counter, exc.unlisted.reason)
+                    continue
+                except Skip as exc:
+                    skip(candidate, exc.counter, str(exc))
                     continue
                 if revision is None:
                     skip(candidate, "attempted", prior.describe())

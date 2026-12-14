@@ -202,6 +202,7 @@ SKIP_COUNTERS = (
     "one_per_repo",
     "cap",
     "revision",
+    "checks_unreadable",
     "duplicate",
     "held",
 )
