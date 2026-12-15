@@ -425,7 +425,7 @@ jobs:
 
       - name: 'Harden runner'
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: "${{ inputs.harden_runner_egress }}"
           allowed-endpoints: "${{ env.CONNECTION_ALLOW_LIST }}"
@@ -1199,7 +1199,7 @@ jobs:
       # counts as not opted in (docs/DESIGN.md section 4.1).
       - name: "Harden runner (${{ needs.select.outputs.agent_egress_mode }})"
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           # yamllint disable-line rule:line-length
           egress-policy: "${{ needs.select.outputs.agent_egress_mode == 'audit-only' && 'audit' || 'block' }}"
@@ -1837,7 +1837,7 @@ jobs:
 
       - name: 'Harden runner'
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: "${{ inputs.harden_runner_egress }}"
           allowed-endpoints: "${{ env.CONNECTION_ALLOW_LIST }}"
@@ -1942,7 +1942,7 @@ jobs:
 
       - name: 'Harden runner'
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: "${{ inputs.harden_runner_egress }}"
           allowed-endpoints: "${{ env.CONNECTION_ALLOW_LIST }}"
@@ -2622,7 +2622,7 @@ jobs:
 
       - name: 'Harden runner'
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: "${{ inputs.harden_runner_egress }}"
           allowed-endpoints: "${{ env.CONNECTION_ALLOW_LIST }}"
@@ -2742,7 +2742,7 @@ jobs:
 
       - name: 'Harden runner'
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: "${{ inputs.harden_runner_egress }}"
           allowed-endpoints: "${{ env.CONNECTION_ALLOW_LIST }}"
@@ -2981,7 +2981,7 @@ jobs:
 
       - name: 'Harden runner'
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: "${{ inputs.harden_runner_egress }}"
           allowed-endpoints: "${{ env.CONNECTION_ALLOW_LIST }}"
