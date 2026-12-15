@@ -1,0 +1,15 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 The Linux Foundation
+
+minimums:
+  # Includes the DNS bypass fix.
+  step-security/harden-runner: v2.22.3
+  # Supports the allow-list loader wiring used by these jobs.
+  lfreleng-actions/harden-runner-block-action: v0.16.4
+  # Supports the expiry alert's Slack API posting steps.
+  slackapi/slack-github-action: v4.0.0
+  # Provides the endpoints these jobs need in block mode.
+  lfreleng-actions/.github//allow_list.txt: v0.21.0
+  # First release carrying the bot list the author job loads (#255).
+  lfreleng-actions/.github//.github/harden-runner/bots/code_monkey.txt: v0.22.0
