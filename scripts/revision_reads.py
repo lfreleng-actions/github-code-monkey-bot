@@ -226,6 +226,7 @@ def latest_review(repository: str, number: int, head_sha: str) -> dict[str, Any]
         "body": reads.truncate_utf8(
             body if isinstance(body, str) else "", MAX_REVIEW_BODY
         ),
+        "submitted_at": found.get("submitted_at"),
         "review_id": review_id if type(review_id) is int else None,
         **verdict.to_json(
             review_id=review_id if type(review_id) is int else None, commit_id=head_sha

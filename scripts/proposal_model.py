@@ -15,6 +15,7 @@ import antagonistic_grant as grants
 import hook_runs
 import proposal_policy as policy
 import review_outcome as outcome
+import review_record
 from proposal_policy import Identity, PublishError
 from session_usage import model_line, usage_models, usage_number
 from thread_pending import held_word
@@ -118,6 +119,8 @@ class Check:
     # The names of the head's failing checks the selection carried:
     # what the round set out to fix besides the threads.
     failing_checks: list[str] = field(default_factory=lambda: cast("list[str]", []))
+    # The selection's head-bound review, carried through abstentions.
+    review: dict[str, Any] | None = None
     # The failing checks the default branch head fails too, and that
     # head: the default branch's failures, not the round's to fix.
     inherited_checks: list[str] = field(default_factory=lambda: cast("list[str]", []))
@@ -182,6 +185,7 @@ class Check:
             check.rebase_sha = str(entry["rebase_sha"])
             check.pull_base_sha = check.base_sha
             check.head_sha = str(pull["head_sha"])
+            check.review = review_record.selected_review(entry, check.head_sha)
             check.pull_number = int(pull["number"])
             check.pull_request_url = str(pull["url"])
             check.round = int(entry["round"])
@@ -282,6 +286,7 @@ class Check:
             "responses": self.responses,
             "round_summary": self.round_summary,
             "failing_checks": self.failing_checks,
+            "review": self.review,
             "inherited_checks": self.inherited_checks,
             "inherited_sha": self.inherited_sha,
             "checks_unsettled": self.checks_unsettled,

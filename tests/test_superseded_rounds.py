@@ -118,6 +118,18 @@ class StaleFooterTest(unittest.TestCase):
         assert found is not None
         self.assertEqual((found.group("handback"), found.group("stale")), ("501", "1"))
 
+    def test_an_abstention_records_its_review_without_handling_a_round(self) -> None:
+        """Selection can hand an abstained, unreviewed head to the review-only path."""
+        abstain = (
+            "<!-- code-monkey https://r/abstain abstain review=failed "
+            "round=10 pr=41 since=2026-11-02T00:00:00Z -->"
+        )
+        found = history([*ROUNDS, abstain])
+        self.assertEqual(found.highest, 10)
+        self.assertEqual(found.last_verdict, "proposed")
+        self.assertEqual(found.last_attempt_verdict, "abstain")
+        self.assertEqual(found.last_attempt_review, "failed")
+
 
 def result(**overrides: Any) -> dict[str, Any]:
     """A revision round's result, superseded at publication."""

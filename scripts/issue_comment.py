@@ -10,27 +10,20 @@ import json
 from collections.abc import Callable
 from typing import Any, cast
 
-import antagonistic_grant as grants
 import bot_github as github
 import inherited_checks
 import issue_reads as reads
 import issue_recheck as recheck
 import late_notice
-import proposal_model as model
 import proposal_policy as policy
-import round_recount
 import workflow_grant
-import write_recovery as recovery
 from proposal_policy import PublishError
 from review_outcome import (
     checks_sentence,
-    checks_token,
     merge_sentence,
     merge_token,
     review_after_merge,
     review_sentence,
-    review_token,
-    review_verdict,
     unsettled_at_selection,
 )
 from round_caps import capped, grant_and_cap_notice, round_of, superseded
@@ -295,96 +288,10 @@ def unlisted_issue(args: argparse.Namespace, result: dict[str, Any]) -> bool:
 
 
 def run_comment(args: argparse.Namespace) -> None:
-    """Post the outcome comment and record its URL in result.json.
+    """Post the outcome comment and record its URL in result.json."""
+    from issue_comment_publish import run_comment as publish_comment
 
-    An issue the listed-author rule refuses gets no comment at all.
-    """
-    result = model.load_json(args.result, "result")
-    if result.get("dry_run"):
-        print("dry run: no comment")
-        return
-    round_recount.recount(result, args.run_url)
-    body = comment_body(result, args.run_url, continuing=late_notice.continues(args))
-    if body is None:
-        print("nothing to comment")
-        args.result.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
-        return
-    if unlisted_issue(args, result):
-        print("issue author or editor not listed: no comment")
-        args.result.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
-        return
-    repository = github.require_str(result, "repository", "result")
-    issue = github.require_int(result, "issue", "result")
-    # The marker names the run and the outcome, the review verdict and
-    # any late maintainer comment included: a rerun that changed either
-    # posts again rather than leaving the issue at odds with result.json.
-    verdict = review_verdict(result)
-    suffix = f" review={review_token(result)}" if verdict else ""
-    merge = merge_token(result)
-    if merge is not None:
-        suffix += f" mergeable={merge}"
-    checked = checks_token(result)
-    if checked is not None:
-        suffix += f" checks={checked}"
-    suffix += late_notice.marker_field(result)
-    if round_of(result):
-        suffix += f" round={round_of(result)}"
-    pull_number = result.get("pull_number")
-    if type(pull_number) is int and pull_number > 0:
-        # Scopes the round to its pull request: a late footer from a
-        # closed attempt's round must not count against a retry's.
-        suffix += f" pr={pull_number}"
-    collected = result.get("collected_at")
-    if isinstance(collected, str) and collected:
-        # The watermark for the next round: when this run read the
-        # comments, not when it wrote this one.
-        suffix += f" since={collected}"
-    pending = result.get("pending")
-    if isinstance(pending, str) and pending and " " not in pending:
-        # A resolved thread's word this round carried and did not answer.
-        suffix += f" pending={pending}"
-    carried = carried_id(result)
-    if carried is not None:
-        # Every round sent with a hand-back records it, a failed one
-        # too, so the round history counts its segment from the first
-        # attempt and a retry cannot restart it.
-        suffix += f" handback={carried}"
-    handback = handback_id(result)
-    if handback is not None:
-        # The receiving side's key for an idempotent hand-back: which
-        # antagonistic review this round consumed.
-        suffix += f" antagonistic={handback}"
-    if superseded(result):
-        # The round history counts this round apart from every cap.
-        suffix += " stale=1"
-    suffix += grants.footer_field(getattr(args, "run_parameters", ""), result)
-    marker = f"<!-- code-monkey {args.run_url} {result.get('verdict')}{suffix} -->"
-    bot_login = str(result.get("bot_login") or "")
-
-    def landed() -> dict[str, Any] | None:
-        # With no bot login to match, posted() is given no window to read.
-        since = args.since if bot_login else ""
-        url = posted(repository, issue, marker, since, bot_login, run_url=args.run_url)
-        return None if url is None else {"html_url": url}
-
-    def write() -> dict[str, Any]:
-        endpoint = f"repos/{repository}/issues/{issue}/comments"
-        return github.api_write("POST", endpoint, {"body": f"{body}\n\n{marker}"})
-
-    earlier = landed()
-    if earlier is not None:
-        # A retry after the POST succeeded but its reply was lost, or
-        # after a later step failed: the outcome is already on record.
-        print("outcome already commented")
-        result["comment_url"] = earlier["html_url"]
-    else:
-        # Found by its marker alone, so a lost POST is never sent again.
-        with recovery.recording(cast("list[str]", result.setdefault("warnings", []))):
-            data = recovery.recover(
-                write, landed, repeat_safe=False, label="issue comment"
-            )
-        result["comment_url"] = data.get("html_url")
-    args.result.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    publish_comment(args)
 
 
 def posted(

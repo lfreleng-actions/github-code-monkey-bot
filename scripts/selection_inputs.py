@@ -188,6 +188,7 @@ def selection_parser(description: str | None) -> argparse.ArgumentParser:
     parser.add_argument("--pull-requests", default="")
     parser.add_argument("--session", default="")
     parser.add_argument("--revise", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--request-review", choices=("true", "false"), default="true")
     parser.add_argument("--revise-only", action="store_true")
     parser.add_argument("--outstanding-only", action="store_true")
     parser.add_argument("--continues-run", default="")

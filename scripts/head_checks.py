@@ -56,7 +56,7 @@ POLL_SECONDS = 30
 MAX_ANNOTATED_CHECKS = 10
 
 
-@dataclass(frozen=True)
+@dataclass
 class Window:
     """What is left of the review wait: its deadline and its clock.
 
