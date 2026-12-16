@@ -17,7 +17,7 @@ from typing import Any, cast
 import proposal_policy as policy
 import stale_statuses as stale
 
-REVIEW_VERDICTS = ("clean", "findings", "pending")
+REVIEW_VERDICTS = ("clean", "findings", "pending", "failed")
 REVIEW_FIELDS = frozenset(
     {
         "verdict",
@@ -77,6 +77,8 @@ def review_sentence(result: dict[str, Any]) -> str:
         return ""
     if verdict == "clean":
         return ". The Copilot review of it is clean."
+    if verdict == "failed":
+        return "; Copilot's review failed; a new one will be requested."
     if verdict == "pending" and review_unrequested(result):
         return (
             "; the workflow could not request a Copilot review of it, so the"

@@ -392,6 +392,10 @@ class CommentBodyTest(unittest.TestCase):
         )
         self.assertIn("no Copilot review", pending or "")
         self.assertNotIn("clean", pending or "")
+        failed = comments.comment_body(result_json(review=review_record("failed")), "")
+        self.assertIn(
+            "Copilot's review failed; a new one will be requested", failed or ""
+        )
 
     def test_unrequested_review_is_not_reported_as_late(self) -> None:
         """A refused request is told apart from a review that never came."""
@@ -4420,6 +4424,7 @@ class RunReportTest(NoNetworkCase):
             ("a-1", review_record("clean", assessment="approval")),
             ("b-2", review_record("findings", unresolved_threads=1)),
             ("c-3", None),
+            ("d-4", review_record("failed")),
         ):
             directory = results / key
             directory.mkdir(parents=True)
@@ -4436,11 +4441,14 @@ class RunReportTest(NoNetworkCase):
         self.assertIn("| Copilot review |", text)
         self.assertIn("| clean |", text)
         self.assertIn("| findings (1 thread) |", text)
-        self.assertIn("Copilot reviews: clean 1, findings 1, pending 0, none 1.", text)
+        self.assertIn(
+            "Copilot reviews: clean 1, findings 1, pending 0, failed 1, none 1.",
+            text,
+        )
         report = json.loads(out.read_text(encoding="utf-8"))
         self.assertEqual(
             report["review_totals"],
-            {"clean": 1, "findings": 1, "pending": 0, "none": 1},
+            {"clean": 1, "findings": 1, "pending": 0, "failed": 1, "none": 1},
         )
 
     def test_review_column_carries_the_counts(self) -> None:
@@ -4460,6 +4468,7 @@ class RunReportTest(NoNetworkCase):
             (review_record("findings", assessment="changes"), "findings"),
             (review_record("clean", assessment="approval"), "clean"),
             (review_record("pending"), "pending"),
+            (review_record("failed"), "failed; a new one will be requested"),
             # Counts of the wrong shape stay out of the table.
             (
                 review_record("findings", unresolved_threads="2", suppressed=None),
