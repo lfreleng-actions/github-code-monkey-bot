@@ -123,9 +123,7 @@ class RealBodiesTest(unittest.TestCase):
         body = (
             "Copilot encountered an error and was unable to review this pull request."
         )
-        complete = (
-            f"{body} You can try again by re-requesting a review."
-        )
+        complete = f"{body} You can try again by re-requesting a review."
         failed = verdicts.classify(body, 0)
         self.assertEqual(failed.verdict, "failed")
         self.assertEqual(
