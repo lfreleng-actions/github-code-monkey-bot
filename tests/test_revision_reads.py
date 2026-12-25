@@ -366,6 +366,25 @@ class ReviewAndRoundsTest(unittest.TestCase):
         with patch.object(reads, "api_page", return_value=entries[1:]):
             self.assertIsNone(round_reads.round_history(REPO, 7, BOT).pending)
 
+    def test_latest_attempt_carries_its_check_snapshot(self) -> None:
+        """The selection can distinguish checks newly failing after abstention."""
+        entries = [
+            {
+                "user": {"login": BOT},
+                "body": (
+                    "🐒 An AI agent looked at this issue and did not attempt it: "
+                    "Copilot's review is pending.\n\n"
+                    "<!-- code-monkey https://r/1 abstain review=pending "
+                    "checks=failing/0123456789ab round=1 "
+                    "since=2026-10-02T00:00:00Z -->"
+                ),
+                "created_at": "2026-10-02T00:10:00Z",
+            }
+        ]
+        with patch.object(reads, "api_page", return_value=entries):
+            history = round_reads.round_history(REPO, 7, BOT)
+        self.assertEqual(history.last_attempt_checks, "failing/0123456789ab")
+
     def test_failed_rounds_count_but_move_no_watermark(self) -> None:
         """An attempt that published nothing counts toward the cap; the request stays new."""
         entries = [
@@ -390,6 +409,47 @@ class ReviewAndRoundsTest(unittest.TestCase):
         self.assertEqual(history.highest, 3)
         self.assertEqual(history.since, "2026-10-02T00:00:00Z")
         self.assertEqual(history.last_verdict, "proposed")
+
+    def test_only_a_review_abstention_hands_off_outstanding_work(self) -> None:
+        """The review-only exception requires the abstention reason itself."""
+        footer = (
+            "\n\n<!-- code-monkey https://r/1 abstain review=failed "
+            f"review-head={'a' * 40} "
+            "round=1 since=2026-10-02T00:00:00Z -->"
+        )
+        entries = [
+            {
+                "user": {"login": BOT},
+                "body": (
+                    "🐒 An AI agent looked at this issue and did not attempt it: "
+                    "Copilot's review failed." + footer
+                ),
+                "created_at": "2026-10-02T00:10:00Z",
+            }
+        ]
+        with patch.object(reads, "api_page", return_value=entries):
+            history = round_reads.round_history(REPO, 7, BOT)
+        self.assertTrue(history.last_attempt_review_abstention)
+        self.assertEqual(history.last_attempt_review_head, "a" * 40)
+        self.assertEqual(history.last_attempt_since, "2026-10-02T00:00:00Z")
+
+        entries[0]["body"] = (
+            "🐒 An AI agent looked at this issue and did not attempt it: "
+            "The issue needs a maintainer decision." + footer
+        )
+        with patch.object(reads, "api_page", return_value=entries):
+            history = round_reads.round_history(REPO, 7, BOT)
+        self.assertFalse(history.last_attempt_review_abstention)
+
+        entries[0]["body"] = (
+            "🐒 An AI agent looked at this issue and did not attempt it: "
+            "The issue needs a maintainer decision. A maintainer commented on "
+            "the pull request after this round read the pull request; "
+            "Copilot's review is pending." + footer
+        )
+        with patch.object(reads, "api_page", return_value=entries):
+            history = round_reads.round_history(REPO, 7, BOT)
+        self.assertFalse(history.last_attempt_review_abstention)
 
     def test_an_older_retry_does_not_rewind_a_newer_handoff(self) -> None:
         """Handled rounds order by their read time; creation orders retries alone.

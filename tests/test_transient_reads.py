@@ -341,6 +341,7 @@ class TransientAwaitHandlerTest(unittest.TestCase):
                     "pull_request_url": f"https://github.com/{REPO}/pull/41",
                     "commits": [HEAD],
                     "review": {"requested": True},
+                    "review_request_baseline": {"review_id": None, "known": True},
                 }
             ),
             encoding="utf-8",

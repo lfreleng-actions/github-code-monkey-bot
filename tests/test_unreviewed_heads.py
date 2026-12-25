@@ -94,6 +94,10 @@ class SelectionSummaryTest(unittest.TestCase):
         )
         self.assertIn(f"| {ORG}/alpha#41 | no review yet |", text)
         self.assertIn(f"| {ORG}/gamma#3 | review request refused |", text)
+        self.assertIn(
+            "These heads did not receive a review-only request in this scan.", text
+        )
+        self.assertNotIn("a human must look", text)
 
     def test_summary_without_heads_has_no_heading(self) -> None:
         """A run with none says nothing of them."""
@@ -149,6 +153,11 @@ class ReportTest(unittest.TestCase):
             markdown,
         )
         self.assertIn(f"| {ORG}/gamma#3 | review request refused |", markdown)
+        self.assertIn(
+            "These heads did not receive a review-only request in this scan.",
+            markdown,
+        )
+        self.assertNotIn("a human must look", markdown)
         self.assertEqual(document["unreviewed_heads"], heads().entries(skips()))
 
     def test_report_refuses_what_it_cannot_vouch_for(self) -> None:
