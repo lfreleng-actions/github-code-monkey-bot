@@ -898,7 +898,7 @@ jobs:
         id: app-token
         if: inputs.github_app_client_id != ''
         # yamllint disable-line rule:line-length
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         # v3.2.0 forwards INPUT_PERMISSION-* but does not declare
         # these org grants; env avoids main/post input warnings.
         env:
@@ -2217,7 +2217,7 @@ jobs:
           inputs.github_app_client_id != '' &&
           steps.fork-state.outputs.exists == 'true'
         # yamllint disable-line rule:line-length
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: "${{ inputs.github_app_client_id }}"
           private-key: "${{ secrets.github_app_private_key }}"
@@ -2251,7 +2251,7 @@ jobs:
           !inputs.dry_run && inputs.mode == 'pull-requests' &&
           inputs.github_app_client_id != ''
         # yamllint disable-line rule:line-length
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: "${{ inputs.github_app_client_id }}"
           private-key: "${{ secrets.github_app_private_key }}"
@@ -2446,7 +2446,7 @@ jobs:
         # yamllint disable-line rule:line-length
         if: ${{ !cancelled() && steps.push.outcome != 'skipped' && !inputs.dry_run && inputs.github_app_client_id != '' }}
         # yamllint disable-line rule:line-length
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: "${{ inputs.github_app_client_id }}"
           private-key: "${{ secrets.github_app_private_key }}"
@@ -3053,7 +3053,7 @@ jobs:
       - name: 'Mint notice token'
         id: notice-token
         # yamllint disable-line rule:line-length
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: "${{ inputs.github_app_client_id }}"
           private-key: "${{ secrets.github_app_private_key }}"
