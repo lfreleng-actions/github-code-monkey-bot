@@ -78,7 +78,7 @@ def review_sentence(result: dict[str, Any]) -> str:
     if verdict == "clean":
         return ". The Copilot review of it is clean."
     if verdict == "failed":
-        return "; Copilot's review failed; a new one will be requested."
+        return "; Copilot's review failed."
     if verdict == "pending" and review_unrequested(result):
         return (
             "; the workflow could not request a Copilot review of it, so the"

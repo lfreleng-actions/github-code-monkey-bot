@@ -135,6 +135,44 @@ class ThreadsTest(unittest.TestCase):
             kept, _ = unpack(threads_of.unresolved_threads(REPO, 41))
         self.assertEqual(len(kept[0]["body"].encode()), threads_of.MAX_THREAD_BODY)
 
+    def test_latest_maintainer_word_includes_dropped_threads(self) -> None:
+        """Recovery routing can see a newer instruction beyond the packet bound."""
+        since = "2026-10-01T00:00:00Z"
+        nodes: list[dict[str, Any]] = []
+        latest = "2026-10-04T00:00:00Z"
+        for index in range(threads_of.MAX_THREADS + 1):
+            spoken = (
+                latest if index == threads_of.MAX_THREADS else "2026-10-02T00:00:00Z"
+            )
+            nodes.append(
+                thread(
+                    id=f"PRRT_{index}",
+                    comments={
+                        "nodes": [
+                            {
+                                "databaseId": index * 2 + 1,
+                                "body": "Finding.",
+                                "authorAssociation": "NONE",
+                                "createdAt": since,
+                                "author": {"login": threads_of.COPILOT_LOGIN},
+                            },
+                            {
+                                "databaseId": index * 2 + 2,
+                                "body": "Please revise.",
+                                "authorAssociation": "MEMBER",
+                                "createdAt": spoken,
+                                "author": {"login": "maintainer"},
+                            },
+                        ]
+                    },
+                )
+            )
+        with patch.object(github, "graphql", return_value=thread_page(nodes)):
+            packet = threads_of.unresolved_threads(REPO, 41, since)
+        self.assertEqual(len(packet.threads), threads_of.MAX_THREADS)
+        self.assertEqual(packet.dropped, 1)
+        self.assertEqual(packet.maintainer_latest, latest)
+
     def test_replies_reach_the_packet(self) -> None:
         """Later comments from Copilot or a maintainer follow the opener, bounded."""
         opener = {

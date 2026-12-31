@@ -44,6 +44,7 @@ class Rounds:
         stale: StaleRule = OFF,
         listed: frozenset[str] | None = frozenset(),
         grant: str = "",
+        request_review: bool = True,
     ) -> None:
         """Remember what every build needs; ``skips`` are the counters and the named list.
 
@@ -61,7 +62,9 @@ class Rounds:
         self.org = org
         self.bot = bot
         self.fork_orgs = fork_orgs
-        self.inputs = Inputs(org, bot, fork_orgs, reviewers, max_rounds, stale, listed)
+        self.inputs = Inputs(
+            org, bot, fork_orgs, reviewers, max_rounds, stale, listed, request_review
+        )
         self.enabled = enabled
         self.explicit = explicit
         self.skipped, self.skipped_issues = skips
@@ -119,6 +122,7 @@ class Rounds:
             held=held,
             stale=self.inputs.stale,
             listed=self.inputs.listed,
+            request_review=self.inputs.request_review,
         )
 
     def for_issue(
