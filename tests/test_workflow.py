@@ -5393,6 +5393,23 @@ class MessageCheckContracts(ReusableWorkflowCase):
             line_number(raw, "cd workspace"),
         )
 
+    def test_session_may_read_tool_caches(self) -> None:
+        """The CLI grants the caches used by tool installs and hooks."""
+        raw = str(self.step("author", "agent")["run"])
+        for cache in ("prek", "pre-commit", "uv"):
+            path = f'"$HOME/.cache/{cache}"'
+            with self.subTest(cache=cache):
+                self.assertIn(path, raw)
+                self.assertIn(f"--add-dir {path}", flatten(raw))
+
+    def test_prompts_avoid_relative_venv_paths_after_changing_directory(self) -> None:
+        """Both prompts steer checks away from cwd-dependent venv paths."""
+        for path in (PROMPT, REVISE_PROMPT):
+            text = squash(path.read_text(encoding="utf-8"))
+            with self.subTest(prompt=path.name):
+                self.assertIn("use its absolute path", text)
+                self.assertIn("workspace-relative paths", text)
+
     def test_prompts_state_the_rule_and_the_step(self) -> None:
         """Both prompts state the wrap rule and ask for the check before the manifest."""
         for path in (PROMPT, REVISE_PROMPT):
@@ -6514,6 +6531,7 @@ class FusionContracts(ReusableWorkflowCase):
                 cwd=work,
                 env={
                     "PATH": f"{fake}{os.pathsep}{os.environ['PATH']}",
+                    "HOME": str(work),
                     "COPILOT_GITHUB_TOKEN": "github_pat_x",
                     "MODEL": model,
                     "FUSION_TIER": tier,
