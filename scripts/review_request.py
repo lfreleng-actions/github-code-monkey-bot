@@ -10,24 +10,33 @@ request that succeeds takes down again. GitHub can accept the
 request without adding the reviewer, so it counts only once the
 issue's events show a Copilot ``review_requested`` event newer than
 any read before the mutation, a Copilot request was already pending
-when the step began, or a review of the head the round published
-exists. Neither REST ``requested_reviewers``, which never lists the
+when the step began, or a review of the head the round published was
+submitted after the review baseline read immediately before mutation.
+Neither REST ``requested_reviewers``, which never lists the
 Copilot bot, nor GraphQL ``reviewRequests``, which the review token
 cannot resolve, can show it.
 """
 
 from __future__ import annotations
 
+import os
 import re
 import time
-from datetime import datetime
+from collections.abc import Generator
+from contextlib import contextmanager
 from typing import Any, NamedTuple, cast
 
 import bot_github as github
-
-# The mutation's ``botLogins`` input takes the suffixed form.
-REVIEWER_NAME = "copilot-pull-request-reviewer"
-REVIEWER_LOGIN = f"{REVIEWER_NAME}[bot]"
+from review_request_evidence import (
+    REVIEWER_LOGIN,
+    RequestEvent,
+    Reviewer,
+    already_pending,
+    read_events,
+)
+from review_request_evidence import (
+    UNREADABLE_REVIEW as UNREADABLE_REVIEW,
+)
 
 # A refused review request is disclosed at the top of the pull request
 # body (#29), once; the marker makes a retry idempotent.
@@ -56,11 +65,7 @@ UNVERIFIED_REQUEST = (
     "Copilot review request was accepted but no Copilot reviewer was added"
 )
 UNEXPECTED_REPLY = "the pull request did not list requested reviewers"
-UNREADABLE_REVIEW = "a Copilot review carried no readable submission time"
-# REST events name the requested Copilot reviewer ``Copilot``, of type Bot.
-REST_REVIEWER_LOGIN = "copilot"
-# The issue events that request or withdraw a reviewer.
-REQUEST_EVENTS = frozenset({"review_requested", "review_request_removed"})
+UNREADABLE_REVIEW_ID = "a Copilot review carried no readable id"
 # The events lag the request: read again after each delay before
 # calling it refused, as revision_publish does for a lagging head.
 VERIFY_BACKOFF_SECONDS = (2, 4, 8)
@@ -68,35 +73,14 @@ VERIFY_BACKOFF_SECONDS = (2, 4, 8)
 TYPENAME_RE = re.compile(r"[A-Za-z]{1,40}")
 LOGIN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}(\[bot\])?")
 
-Reviewer = tuple[str, str | None]
-
 
 class RequestOutcome(NamedTuple):
     """A request's warning, None when it landed, and the reviewers listed."""
 
     warning: str | None
     reviewers: tuple[Reviewer, ...] = ()
-
-
-class RequestEvent(NamedTuple):
-    """A Copilot ``review_requested`` or ``review_request_removed`` event."""
-
-    event_id: int
-    kind: str
-    created_at: str
-
-
-def is_copilot(reviewer: Reviewer) -> bool:
-    """Whether a requested reviewer is the Copilot reviewer bot.
-
-    REST events name it the Bot ``Copilot``; the reviewer's own login,
-    with or without the ``[bot]`` suffix, counts too.
-    """
-    typename, login = reviewer
-    if not isinstance(login, str):
-        return False
-    name = login.lower().removesuffix("[bot]")
-    return name == REVIEWER_NAME or (typename == "Bot" and name == REST_REVIEWER_LOGIN)
+    baseline_review_id: int | None = None
+    baseline_known: bool = False
 
 
 def pending_reviewers(pull: dict[str, Any]) -> tuple[Reviewer, ...]:
@@ -133,110 +117,25 @@ def pending_reviewers(pull: dict[str, Any]) -> tuple[Reviewer, ...]:
     return tuple(reviewers)
 
 
-def read_events(repository: str, number: int) -> tuple[int, list[RequestEvent]]:
-    """The newest event id on the issue, and its Copilot review request events.
-
-    Every page of ``issues/{number}/events`` is read. The newest id of
-    any event bounds what a later read may count as this request's
-    own: event ids increase, so the comparison needs no clock.
-    """
-    newest = 0
-    found: list[RequestEvent] = []
-    for event in github.api_list(f"repos/{repository}/issues/{number}/events"):
-        event_id = event.get("id")
-        if not isinstance(event_id, int) or isinstance(event_id, bool):
-            continue
-        newest = max(newest, event_id)
-        kind = event.get("event")
-        reviewer = event.get("requested_reviewer")
-        if kind not in REQUEST_EVENTS or not isinstance(reviewer, dict):
-            continue
-        fields = cast("dict[str, Any]", reviewer)
-        typename = fields.get("type")
-        login = fields.get("login")
-        if not is_copilot(
-            (
-                typename if isinstance(typename, str) else "?",
-                login if isinstance(login, str) else None,
-            )
-        ):
-            continue
-        created = event.get("created_at")
-        found.append(
-            RequestEvent(
-                event_id, str(kind), created if isinstance(created, str) else ""
-            )
-        )
-    return newest, found
-
-
-def timestamp(value: Any) -> datetime | None:
-    """A GitHub ISO 8601 timestamp, or None when it is not one."""
-    if not isinstance(value, str) or not value:
-        return None
-    try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo is not None else None
-
-
-def newest_review_time(repository: str, number: int) -> datetime | None:
-    """When Copilot last submitted a review of any commit, or None.
-
-    A Copilot review whose time cannot be read raises, so it never
-    reads as "no review yet".
-    """
-    newest: datetime | None = None
-    for review in github.api_list(f"repos/{repository}/pulls/{number}/reviews"):
-        user = review.get("user")
-        login = (
-            cast("dict[str, Any]", user).get("login")
-            if isinstance(user, dict)
-            else None
-        )
-        if login != REVIEWER_LOGIN or review.get("state") == "PENDING":
-            continue
-        submitted = timestamp(review.get("submitted_at"))
-        if submitted is None:
-            raise github.GitHubError(UNREADABLE_REVIEW)
-        if newest is None or submitted > newest:
-            newest = submitted
-    return newest
-
-
-def already_pending(repository: str, number: int, events: list[RequestEvent]) -> bool:
-    """Whether a Copilot request was pending before this step asked again.
-
-    It is when the newest Copilot request event is a request, not a
-    removal, and is newer than Copilot's newest review: no review has
-    answered it yet.
-    """
-    if not events:
-        return False
-    newest = max(events, key=lambda event: event.event_id)
-    requested = timestamp(newest.created_at)
-    if newest.kind != "review_requested" or requested is None:
-        return False
-    reviewed = newest_review_time(repository, number)
-    return reviewed is None or requested > reviewed
-
-
 def verify_request(
     repository: str,
     number: int,
     head_sha: str | None,
     baseline: int | None,
     prior: list[RequestEvent] | None = None,
+    *,
+    baseline_review_id: int | None = None,
+    baseline_known: bool = False,
 ) -> tuple[bool, str | None]:
     """Whether the request landed, and any read failure when it cannot be shown.
 
     The request counts when the issue's events hold a Copilot
     ``review_requested`` event newer than ``baseline``, the newest
-    event read before the mutation, or when Copilot has already
-    reviewed ``head_sha``, since a fast review clears the pending
-    request. A review of any other commit does not count: on a
-    revision round the previous head's review is always there. The
+    event read before the mutation, or when Copilot submitted a review
+    of ``head_sha`` newer than the review read before the mutation. A
+    stale review of that same head cannot prove this request landed.
+    A review of any other commit does not count: on a revision round
+    the previous head's review is always there. The
     events lag the request, so both are read again after each delay
     in ``VERIFY_BACKOFF_SECONDS`` before the request is called
     refused. With no ``baseline`` an event cannot be bound to this
@@ -269,7 +168,14 @@ def verify_request(
                 failures.append(github.safe_message(exc))
         if head_sha is not None:
             try:
-                if head_review(repository, number, head_sha) is not None:
+                current = head_review(repository, number, head_sha)
+                current_id = current.get("id") if current is not None else None
+                if (
+                    current is not None
+                    and type(current_id) is int
+                    and baseline_known
+                    and (baseline_review_id is None or current_id > baseline_review_id)
+                ):
                     return True, None
             except github.GitHubError as exc:
                 failures.append(github.safe_message(exc))
@@ -320,6 +226,8 @@ def request_review(
     prior: list[RequestEvent] | None = None
     pending = False
     unread: str | None = None
+    baseline_review_id: int | None = None
+    baseline_known = False
     try:
         baseline, events = read_events(repository, number)
     except github.GitHubError as exc:
@@ -330,29 +238,78 @@ def request_review(
         except github.GitHubError:
             # Verification retries the check against these events.
             prior = events
+    if head_sha is not None:
+        try:
+            previous = head_review(repository, number, head_sha)
+            if previous is None:
+                baseline_known = True
+            else:
+                previous_id = previous.get("id")
+                if type(previous_id) is int:
+                    baseline_review_id = previous_id
+                    baseline_known = True
+                else:
+                    unread = UNREADABLE_REVIEW_ID
+        except github.GitHubError as exc:
+            unread = github.safe_message(exc)
     refusal: str | None = None
     try:
-        github.graphql(REQUEST_MUTATION, {"id": node_id, "bots": [REVIEWER_LOGIN]})
+        with request_token():
+            github.graphql(REQUEST_MUTATION, {"id": node_id, "bots": [REVIEWER_LOGIN]})
     except github.GitHubError as exc:
         refusal = github.safe_message(exc)
     landed, failure = (
         (True, None)
         if pending
-        else verify_request(repository, number, head_sha, baseline, prior)
+        else verify_request(
+            repository,
+            number,
+            head_sha,
+            baseline,
+            prior,
+            baseline_review_id=baseline_review_id,
+            baseline_known=baseline_known,
+        )
     )
     reviewers = listed_reviewers(repository, number)
     if landed:
-        return RequestOutcome(None, reviewers)
+        return RequestOutcome(None, reviewers, baseline_review_id, baseline_known)
     if refusal is not None:
         return RequestOutcome(
-            f"could not request a Copilot review: {refusal}", reviewers
+            f"could not request a Copilot review: {refusal}",
+            reviewers,
+            baseline_review_id,
+            baseline_known,
         )
     failure = "; ".join(text for text in (unread, failure) if text) or None
     if failure is not None:
         return RequestOutcome(
-            f"could not confirm the Copilot review request: {failure}", reviewers
+            f"could not confirm the Copilot review request: {failure}",
+            reviewers,
+            baseline_review_id,
+            baseline_known,
         )
-    return RequestOutcome(UNVERIFIED_REQUEST, reviewers)
+    return RequestOutcome(
+        UNVERIFIED_REQUEST, reviewers, baseline_review_id, baseline_known
+    )
+
+
+@contextmanager
+def request_token() -> Generator[None, None, None]:
+    """Use the request credential only for the reviewer mutation."""
+    token = os.environ.get("REVIEW_REQUEST_TOKEN")
+    if not token:
+        yield
+        return
+    previous = os.environ.get("GH_TOKEN")
+    os.environ["GH_TOKEN"] = token
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop("GH_TOKEN", None)
+        else:
+            os.environ["GH_TOKEN"] = previous
 
 
 def head_review(repository: str, number: int, head_sha: str) -> dict[str, Any] | None:
@@ -372,7 +329,9 @@ def head_review(repository: str, number: int, head_sha: str) -> dict[str, Any] |
     return newest
 
 
-def add_refusal_notice(repository: str, number: int, warning: str) -> str | None:
+def add_refusal_notice(
+    repository: str, number: int, warning: str, *, token: str | None = None
+) -> str | None:
     """Put the refusal at the top of the pull request body, once; warn on failure.
 
     The notice tells a maintainer the review they expect was never
@@ -392,15 +351,20 @@ def add_refusal_notice(repository: str, number: int, warning: str) -> str | None
         )
         if len(notice) + len(current) > MAX_PR_BODY:
             return "could not add the review notice: the body is at its size limit"
-        github.api_write(
-            "PATCH", f"repos/{repository}/pulls/{number}", {"body": notice + current}
-        )
+        with write_token(token):
+            github.api_write(
+                "PATCH",
+                f"repos/{repository}/pulls/{number}",
+                {"body": notice + current},
+            )
     except github.GitHubError as exc:
         return f"could not add the review notice: {github.safe_message(exc)}"
     return None
 
 
-def remove_refusal_notice(repository: str, number: int) -> str | None:
+def remove_refusal_notice(
+    repository: str, number: int, *, token: str | None = None
+) -> str | None:
     """Take an earlier refusal notice off the body once a request succeeds.
 
     The notice is the publisher's own block: the marker and the INFO
@@ -421,7 +385,27 @@ def remove_refusal_notice(repository: str, number: int) -> str | None:
             # whole description, with it. The notice stays.
             return "the review notice was left in place: its boundary is gone"
         rest = current[end + 2 :]
-        github.api_write("PATCH", f"repos/{repository}/pulls/{number}", {"body": rest})
+        with write_token(token):
+            github.api_write(
+                "PATCH", f"repos/{repository}/pulls/{number}", {"body": rest}
+            )
     except github.GitHubError as exc:
         return f"could not remove the review notice: {github.safe_message(exc)}"
     return None
+
+
+@contextmanager
+def write_token(token: str | None) -> Generator[None, None, None]:
+    """Use the pull-request write credential for notice updates only."""
+    if not token:
+        yield
+        return
+    previous = os.environ.get("GH_TOKEN")
+    os.environ["GH_TOKEN"] = token
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop("GH_TOKEN", None)
+        else:
+            os.environ["GH_TOKEN"] = previous

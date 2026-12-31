@@ -7,13 +7,12 @@ from __future__ import annotations
 
 import argparse
 import json
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
-import antagonistic_grant as grants
 import antagonistic_request as antagonistic
 import continuation
-import hook_runs
 import inherited_checks
 import named_holds
 import proposal_model as model
@@ -27,94 +26,11 @@ import stale_statuses as stale
 import unreviewed_heads
 import workflow_grant
 from proposal_policy import PublishError
+from proposal_report_rows import cell, report_row, review_only_lines
+from proposal_report_rows import review_cell as review_cell
 
 SCHEMA = 1
 REVIEW_COLUMNS = (*review_outcome.REVIEW_VERDICTS, "none")
-# The notes cell's share kept for a failing hook run's warning.
-HOOK_NOTE = 150
-
-
-def cell(value: Any, limit: int = 300) -> str:
-    """One table cell: flattened to a line, bounded, pipes escaped.
-
-    Results are not yet authenticated (docs/DESIGN.md 18.4), so every
-    field may come from the author job; none may add a row or heading.
-    """
-    return policy.log_safe(str(value))[:limit].replace("|", "\\|")
-
-
-def notes_of(value: Any) -> list[str]:
-    """A result's reasons or warnings as text, whatever shape they arrived in."""
-    if value is None:
-        return []
-    if isinstance(value, list):
-        return [str(item) for item in cast("list[Any]", value)]
-    return [str(value)]
-
-
-def report_row(item: dict[str, Any]) -> str:
-    """One table row for a result."""
-    verdict = str(item.get("verdict"))
-    requests = model.usage_number(item.get("premium_requests"))
-    output = item.get("pull_request_url") or item.get("branch_url") or "—"
-    if item.get("dry_run") and verdict == "proposed":
-        output = "dry run"
-    warnings = notes_of(item.get("warnings"))
-    hook = next((w for w in warnings if w.startswith(hook_runs.WARNING)), None)
-    notes = notes_of(item.get("reasons")) + [w for w in warnings if w is not hook]
-    # Choose the text first, then make it one cell: the title and the
-    # reasons alike descend from agent output. A failing hook run keeps
-    # room of its own, so a long reason cannot cut it from the cell.
-    text = "; ".join(notes) or ("" if hook else str(item.get("pr_title") or ""))
-    if hook is None:
-        text = cell(text)
-    else:
-        room = 298 - len(policy.log_safe(hook)[:HOOK_NOTE])
-        mark = cell(hook, HOOK_NOTE)
-        text = f"{cell(text, room)}; {mark}" if text else mark
-    label = f"{item.get('repository')}#{item.get('issue')}"
-    round_number = item.get("round")
-    if type(round_number) is int and round_number > 0:
-        label += f" (round {round_number})"
-    allowed = grants.allowed_text(item)
-    issue = cell(f"{label}; {allowed}" if allowed else label)
-    copilot = review_cell(item)
-    models = ", ".join(usage.shown_models(item.get("models_used"))) or "—"
-    return (
-        f"| {issue} | {cell(verdict)} | {cell(output)} | {copilot} "
-        f"| {'—' if requests is None else f'{requests:g}'} "
-        f"| {cell(models)} | {text} |"
-    )
-
-
-def review_cell(item: dict[str, Any]) -> str:
-    """The review column: the verdict, and for findings the counts (issue #29).
-
-    A pending review the workflow could not request says so, apart
-    from one requested that did not arrive within the wait.
-
-    A count of the wrong shape stays out of the table; the verdict
-    alone is shown then.
-    """
-    verdict = review_outcome.review_verdict(item)
-    if verdict is None:
-        return "—"
-    if verdict == "pending" and review_outcome.review_unrequested(item):
-        return "pending (not requested)"
-    if verdict != "findings":
-        return verdict
-    record = cast("dict[str, Any]", item["review"])
-    parts: list[str] = []
-    threads = record.get("unresolved_threads")
-    if type(threads) is int and threads > 0:
-        parts.append(f"{threads} thread{'s' if threads != 1 else ''}")
-    suppressed = record.get("suppressed")
-    if type(suppressed) is int and suppressed > 0:
-        parts.append(f"{suppressed} suppressed")
-    missed = record.get("previously_missed")
-    if type(missed) is int and missed > 0:
-        parts.append(f"{missed} previously missed")
-    return f"findings ({', '.join(parts)})" if parts else "findings"
 
 
 MERGE_COLUMNS = ("true", "false", "unknown", "none")
@@ -171,6 +87,54 @@ def conflict_lines(results: list[dict[str, Any]]) -> list[str]:
 
 
 CHECK_COLUMNS = (*review_outcome.CHECK_STATES, "not read")
+
+
+@dataclass
+class ReportTotals:
+    """Counts accumulated for the run report."""
+
+    verdicts: dict[str, int]
+    reviews: dict[str, int]
+    merges: dict[str, int]
+    checks: dict[str, int]
+    infrastructure_failures: int = 0
+    stale_heads: int = 0
+
+
+def report_table(
+    results: list[dict[str, Any]], unreadable: list[str]
+) -> tuple[list[str], ReportTotals]:
+    """Build the result table and its outcome counts."""
+    lines = [
+        "## Code monkey results",
+        "",
+        "| Issue | Verdict | Output | Copilot review | Premium requests "
+        "| Models | Detail |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    totals = ReportTotals(
+        dict.fromkeys(policy.VERDICTS, 0),
+        dict.fromkeys(REVIEW_COLUMNS, 0),
+        dict.fromkeys(MERGE_COLUMNS, 0),
+        dict.fromkeys(CHECK_COLUMNS, 0),
+    )
+    for item in results:
+        verdict = str(item.get("verdict"))
+        totals.verdicts[verdict] = totals.verdicts.get(verdict, 0) + 1
+        totals.reviews[review_outcome.review_verdict(item) or "none"] += 1
+        totals.merges[review_outcome.merge_token(item) or "none"] += 1
+        state = review_outcome.checks_state(item)
+        totals.checks[state or "not read"] += 1
+        totals.infrastructure_failures += review_outcome.infrastructure_count(item)
+        totals.stale_heads += bool(stale.contexts(item, state))
+        lines.append(report_row(item))
+    for problem in unreadable:
+        lines.append(f"| — | unreadable | — | — | — | — | {cell(problem)} |")
+    if not results and not unreadable:
+        lines.append("| — | — | — | — | — | — | no proposals |")
+    return lines, totals
+
+
 # Failing check names a report line lists; the record keeps the rest.
 MAX_LISTED_CHECKS = 10
 
@@ -339,59 +303,36 @@ def write_outputs(
 def run_report(args: argparse.Namespace) -> None:
     """Merge every result.json into one table."""
     every, results, unreadable = load_results(args.results)
-    lines = [
-        "## Code monkey results",
-        "",
-        "| Issue | Verdict | Output | Copilot review | Premium requests "
-        "| Models | Detail |",
-        "| --- | --- | --- | --- | --- | --- | --- |",
-    ]
-    totals: dict[str, int] = dict.fromkeys(policy.VERDICTS, 0)
-    review_totals: dict[str, int] = dict.fromkeys(REVIEW_COLUMNS, 0)
-    merge_totals: dict[str, int] = dict.fromkeys(MERGE_COLUMNS, 0)
-    check_totals: dict[str, int] = dict.fromkeys(CHECK_COLUMNS, 0)
-    infrastructure_failures = 0
-    stale_heads = 0
-    for item in results:
-        verdict = str(item.get("verdict"))
-        totals[verdict] = totals.get(verdict, 0) + 1
-        review_totals[review_outcome.review_verdict(item) or "none"] += 1
-        merge_totals[review_outcome.merge_token(item) or "none"] += 1
-        check_totals[review_outcome.checks_state(item) or "not read"] += 1
-        infrastructure_failures += review_outcome.infrastructure_count(item)
-        stale_heads += bool(stale.contexts(item, review_outcome.checks_state(item)))
-        lines.append(report_row(item))
+    lines, totals = report_table(results, unreadable)
     spend = usage.total_spend(every, results)
     # The select job's file, which the report step verified and passes on.
     unreviewed, invalid = unreviewed_heads.accepted(
         unreviewed_heads.read(getattr(args, "unreviewed_heads", None)),
         getattr(args, "org", None),
     )
-    for problem in unreadable:
-        lines.append(f"| — | unreadable | — | — | — | — | {cell(problem)} |")
-    if not results and not unreadable:
-        lines.append("| — | — | — | — | — | — | no proposals |")
     lines += [
         "",
-        f"Proposed {totals['proposed']}, abstained {totals['abstain']}, "
-        f"handed off {totals.get('handoff', 0)}, "
-        f"rejected {totals['rejected']}, failed {totals['author-failed']}, "
-        f"publish failures {totals.get('publish-failed', 0)}; "
+        f"Proposed {totals.verdicts['proposed']}, "
+        f"abstained {totals.verdicts['abstain']}, "
+        f"handed off {totals.verdicts.get('handoff', 0)}, "
+        f"rejected {totals.verdicts['rejected']}, "
+        f"failed {totals.verdicts['author-failed']}, "
+        f"publish failures {totals.verdicts.get('publish-failed', 0)}; "
         f"premium requests {spend:g}.",
         "",
         "Copilot reviews: "
-        + ", ".join(f"{name} {review_totals[name]}" for name in REVIEW_COLUMNS)
+        + ", ".join(f"{name} {totals.reviews[name]}" for name in REVIEW_COLUMNS)
         + ".",
         "",
         "Pull request heads: "
         + ", ".join(
-            f"{MERGE_NAMES[name]} {merge_totals[name]}" for name in MERGE_COLUMNS
+            f"{MERGE_NAMES[name]} {totals.merges[name]}" for name in MERGE_COLUMNS
         )
         + ".",
         "",
         "Head checks: "
-        + ", ".join(f"{name} {check_totals[name]}" for name in CHECK_COLUMNS)
-        + f"; with a stale status {stale_heads}.",
+        + ", ".join(f"{name} {totals.checks[name]}" for name in CHECK_COLUMNS)
+        + f"; with a stale status {totals.stale_heads}.",
         "",
         *conflict_lines(results),
         *workflow_grant.all_report_lines(results, cell),
@@ -399,6 +340,7 @@ def run_report(args: argparse.Namespace) -> None:
         *infrastructure_check_lines(results),
         *inherited_checks.report_lines(results, cell),
         *unreviewed_heads.report_lines(unreviewed, invalid),
+        *review_only_lines(results),
         policy.REVISION_DISCLOSURE,
         "",
     ]
@@ -409,16 +351,28 @@ def run_report(args: argparse.Namespace) -> None:
         json.dumps(
             {
                 "schema": SCHEMA,
-                "totals": totals,
-                "review_totals": review_totals,
-                "merge_totals": merge_totals,
-                "check_totals": check_totals,
-                "infrastructure_check_failures": infrastructure_failures,
-                "stale_status_heads": stale_heads,
+                "totals": totals.verdicts,
+                "review_totals": totals.reviews,
+                "merge_totals": totals.merges,
+                "check_totals": totals.checks,
+                "infrastructure_check_failures": totals.infrastructure_failures,
+                "stale_status_heads": totals.stale_heads,
                 "premium_requests": spend,
                 "unreadable": unreadable,
                 "unreviewed_heads": unreviewed_heads.entries(unreviewed),
                 "named_not_worked": named_holds.entries(unreviewed),
+                "review_only_entries": [
+                    {
+                        "repository": item.get("repository"),
+                        "issue": item.get("issue"),
+                        "pull_request_url": item.get("pull_request_url"),
+                        "outcome": (
+                            review_outcome.review_verdict(item) or "not requested"
+                        ),
+                    }
+                    for item in results
+                    if item.get("task") == "review"
+                ],
                 "results": results,
                 **extra,
             },

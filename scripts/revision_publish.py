@@ -186,6 +186,7 @@ def run_push(
         f"https://github.com/{check['fork_repository']}/tree/{check['branch']}"
     )
     result["pull_request_url"] = str(check["pull_request_url"])
+    result["review"] = None
     return result
 
 

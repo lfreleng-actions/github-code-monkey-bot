@@ -55,6 +55,7 @@ def apply(args: argparse.Namespace, values: dict[str, str]) -> None:
     args.fusion_tier = values["fusion_tier"]
     args.max_rounds = values["max_rounds"]
     args.stale_status_minutes = values["stale_status_minutes"]
+    args.request_review = values["request_review"]
     args.include_dotgithub = values["include_dotgithub"] == "true"
 
 
