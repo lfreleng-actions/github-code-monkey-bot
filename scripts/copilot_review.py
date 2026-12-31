@@ -161,6 +161,7 @@ def await_review(
     sleep: Callable[[float], None] = time.sleep,
     started: float | None = None,
     retries: transient.Retries | None = None,
+    warnings: list[str] | None = None,
 ) -> tuple[Verdict, int | None]:
     """Poll for Copilot's review of the head, bounded; classify it when it lands.
 
@@ -175,9 +176,14 @@ def await_review(
     start = clock() if started is None else started
     deadline = start + wait_minutes * 60
     failure: str | None = None
+    retry_used = False
+    retried_review_id: int | None = None
+    retry_verdict: Verdict | None = None
     while True:
         remaining = deadline - clock()
         if remaining <= RESERVE_SECONDS:
+            if retry_verdict is not None:
+                return retry_verdict, retried_review_id
             # The reserve cuts polling short of the nominal wait; the
             # reason reports the time actually spent.
             polled = (clock() - start) / 60
@@ -194,6 +200,13 @@ def await_review(
         try:
             threads = 0
             review = head_review(repository, number, head_sha)
+            review_id = (
+                review.get("id")
+                if review is not None and type(review.get("id")) is int
+                else None
+            )
+            if review_id is not None and review_id == retried_review_id:
+                review = None
             if review is not None:
                 threads = unresolved_threads(
                     repository, number, budget=lambda: deadline - clock()
@@ -213,19 +226,34 @@ def await_review(
                         None,
                     )
         except WaitExpired as exc:
+            if retry_verdict is not None:
+                return retry_verdict, retried_review_id
             return verdicts.pending(failure or str(exc)), None
         except github.GitHubError as exc:
             failure = f"could not {step}: {transient.error_text(exc)}"
             if retries.again(exc, deadline - clock() - RESERVE_SECONDS, sleep):
                 continue
+            if retry_verdict is not None:
+                return retry_verdict, retried_review_id
             return verdicts.pending(failure), None
         failure = None
         if review is not None:
-            review_id = review.get("id")
-            return (
-                verdicts.classify(review.get("body"), threads),
-                review_id if type(review_id) is int else None,
-            )
+            found = verdicts.classify(review.get("body"), threads)
+            if found.verdict == "failed":
+                if retry_used or deadline - clock() <= RESERVE_SECONDS:
+                    return found, review_id
+                retry_used = True
+                retry_verdict = found
+                retried_review_id = review_id
+                outcome = review_request.request_review(repository, number, head_sha)
+                if outcome.warning is not None and warnings is not None:
+                    warnings.append(outcome.warning)
+                remaining = deadline - clock()
+                if remaining <= RESERVE_SECONDS:
+                    return found, review_id
+                sleep(min(POLL_SECONDS, remaining - RESERVE_SECONDS))
+                continue
+            return found, review_id
         # Past this point remaining > RESERVE_SECONDS, so the sleep is
         # positive and the loop always advances.
         sleep(min(POLL_SECONDS, remaining - RESERVE_SECONDS))
@@ -274,6 +302,7 @@ def await_head(
             sleep=sleep,
             started=started,
             retries=retries,
+            warnings=warnings,
         )
         found = head_checks.await_checks(
             repository,
