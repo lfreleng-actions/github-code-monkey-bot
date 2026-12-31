@@ -101,6 +101,8 @@ def review_cell(item: dict[str, Any]) -> str:
         return "—"
     if verdict == "pending" and review_outcome.review_unrequested(item):
         return "pending (not requested)"
+    if verdict == "failed":
+        return "failed; a new one will be requested"
     if verdict != "findings":
         return verdict
     record = cast("dict[str, Any]", item["review"])
