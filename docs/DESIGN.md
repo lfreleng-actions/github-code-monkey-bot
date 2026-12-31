@@ -1022,9 +1022,11 @@ the artefacts directory, where the agent writes its manifest and
 the workflow keeps the prompt, packet and guidance, and the assets
 checkout's `scripts` directory, since the CLI refuses a command that
 names a path outside its granted directories and the message check
-(§7.1) and manifest identity check (§7.1) live there. No step after
-the session runs anything from the assets checkout, and §4.1 already
-grants the session the runner.
+(§7.1) and manifest identity check (§7.1) live there. It also grants
+the `prek`, `pre-commit` and uv caches under `$HOME/.cache`, which
+local checks and hook setup use. No step after the session runs
+anything from the assets checkout, and §4.1 already grants the
+session the runner.
 
 `--no-custom-instructions` stops the CLI loading instruction files
 from the checkout on its own terms. The prompt injects the org

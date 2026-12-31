@@ -73,7 +73,10 @@ round summary.
 4. **Meet the guidance.** Make, test and commit the change the way
    the guidance and the repository require, and record each check you
    ran with its exit code in the manifest, as *Recording checks*
-   below says.
+   below says. When invoking a virtual-environment interpreter, use
+   its absolute path. Do not `cd` into a nested directory and then
+   invoke it with a workspace-relative path; stay at the workspace
+   root for workspace-relative paths.
 5. **Workflow facts the guidance cannot know:**
    - *Two bases.* The runtime context names `base_sha`, the commit
      the branch's commits sit on, and `rebase_sha`, the default

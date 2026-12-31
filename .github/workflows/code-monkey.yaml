@@ -1609,6 +1609,8 @@ jobs:
           # The CLI refuses a path outside its granted directories, so
           # the local checks the runtime context names need this one.
           scripts="$(pwd)/monkey-assets/scripts"
+          mkdir -p "$HOME/.cache/prek" "$HOME/.cache/pre-commit" \
+            "$HOME/.cache/uv"
           mkdir -p "$artefacts/copilot-logs"
           prompt="$(cat "$artefacts/prompt.md")"
           # gh is denied because the agent has nothing to authenticate
@@ -1640,6 +1642,9 @@ jobs:
             --deny-tool="$deny" \
             --add-dir "$artefacts" \
             --add-dir "$scripts" \
+            --add-dir "$HOME/.cache/prek" \
+            --add-dir "$HOME/.cache/pre-commit" \
+            --add-dir "$HOME/.cache/uv" \
             --secret-env-vars=COPILOT_GITHUB_TOKEN \
             --no-ask-user --no-custom-instructions --disable-builtin-mcps \
             --no-auto-update --no-color \

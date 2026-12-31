@@ -5393,7 +5393,6 @@ class MessageCheckContracts(ReusableWorkflowCase):
             line_number(raw, "cd workspace"),
         )
 
-    @unittest.expectedFailure
     def test_session_may_read_tool_caches(self) -> None:
         """The CLI grants the caches used by tool installs and hooks."""
         raw = str(self.step("author", "agent")["run"])
@@ -5403,7 +5402,6 @@ class MessageCheckContracts(ReusableWorkflowCase):
                 self.assertIn(path, raw)
                 self.assertIn(f"--add-dir {path}", flatten(raw))
 
-    @unittest.expectedFailure
     def test_prompts_avoid_relative_venv_paths_after_changing_directory(self) -> None:
         """Both prompts steer checks away from cwd-dependent venv paths."""
         for path in (PROMPT, REVISE_PROMPT):
@@ -6533,6 +6531,7 @@ class FusionContracts(ReusableWorkflowCase):
                 cwd=work,
                 env={
                     "PATH": f"{fake}{os.pathsep}{os.environ['PATH']}",
+                    "HOME": str(work),
                     "COPILOT_GITHUB_TOKEN": "github_pat_x",
                     "MODEL": model,
                     "FUSION_TIER": tier,
